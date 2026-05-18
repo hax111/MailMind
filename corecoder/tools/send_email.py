@@ -1,6 +1,7 @@
 """Send email tool - send emails via SMTP."""
 
 import email.utils
+import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from .base import Tool
@@ -78,7 +79,7 @@ class SendEmailTool(Tool):
                 f"{body}\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
                 "⚠️ 以上为预览内容，邮件尚未发送。\n"
-                "请确认内容无误后，回复"确认发送"即可发送此邮件。"
+                "请确认内容无误后，回复「确认发送」即可发送此邮件。"
             )
             return preview
 
