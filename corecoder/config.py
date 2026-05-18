@@ -25,8 +25,19 @@ def _load_dotenv():
         pass  # python-dotenv not installed, silently skip
 
 
+def _get_keyring_password(service: str, username: str) -> str:
+    """Safely retrieve password from system keyring."""
+    try:
+        import keyring
+        pw = keyring.get_password(service, username)
+        return pw or ""
+    except Exception:
+        return ""
+
+
 @dataclass
 class Config:
+    # LLM 配置
     model: str = "gpt-4o"
     api_key: str = ""
     base_url: str | None = None
@@ -34,6 +45,14 @@ class Config:
     temperature: float = 0.0
     max_context_tokens: int = 128_000
     provider: str = "openai"
+
+    # 邮箱配置
+    email_account: str = ""
+    email_auth_code: str = ""
+    imap_server: str = "imap.qq.com"
+    imap_port: int = 993
+    smtp_server: str = "smtp.qq.com"
+    smtp_port: int = 465
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -46,6 +65,12 @@ class Config:
             or os.getenv("DEEPSEEK_API_KEY")
             or ""
         )
+        email_account = os.getenv("EMAIL_ACCOUNT", "")
+        # 优先从环境变量取授权码，其次从系统密钥环取
+        email_auth_code = (
+            os.getenv("EMAIL_AUTH_CODE", "")
+            or _get_keyring_password("mailmind", email_account)
+        )
         return cls(
             model=os.getenv("CORECODER_MODEL", "gpt-4o"),
             api_key=api_key,
@@ -54,4 +79,6 @@ class Config:
             temperature=float(os.getenv("CORECODER_TEMPERATURE", "0")),
             max_context_tokens=int(os.getenv("CORECODER_MAX_CONTEXT", "128000")),
             provider=os.getenv("CORECODER_PROVIDER", "openai"),
+            email_account=email_account,
+            email_auth_code=email_auth_code,
         )

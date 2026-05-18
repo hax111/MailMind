@@ -1,6 +1,6 @@
-"""CoreCoder - Minimal AI coding agent inspired by Claude Code's architecture."""
+"""MailMind - AI 邮件智能助手，基于 CoreCoder 架构改造。"""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from corecoder.agent import Agent
 from corecoder.llm import LLM

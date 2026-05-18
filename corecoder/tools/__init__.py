@@ -7,6 +7,10 @@ from .edit import EditFileTool
 from .glob_tool import GlobTool
 from .grep import GrepTool
 from .agent import AgentTool
+from .read_inbox import ReadInboxTool
+from .send_email import SendEmailTool
+from .reply_email import ReplyEmailTool
+from .search_email import SearchEmailTool
 
 ALL_TOOLS = [
     BashTool(),
@@ -16,6 +20,11 @@ ALL_TOOLS = [
     GlobTool(),
     GrepTool(),
     AgentTool(),
+    # 邮件工具
+    ReadInboxTool(),
+    SendEmailTool(),
+    ReplyEmailTool(),
+    SearchEmailTool(),
 ]
 
 
