@@ -119,7 +119,7 @@ class ContextManager:
     def _hard_collapse(self, messages: list[dict], llm: LLM | None):
         """Layer 3: Emergency compression. Keep only last 4 messages + summary."""
         tail = messages[-4:] if len(messages) > 4 else messages[-2:]
-        summary = self._get_summary(messages[:-len(tail)], llm)
+        summary = self._get_summary(messages[:-len(tail)], llm, layer="collapse")
 
         messages.clear()
         messages.append({
@@ -132,24 +132,46 @@ class ContextManager:
         })
         messages.extend(tail)
 
-    def _get_summary(self, messages: list[dict], llm: LLM | None) -> str:
-        """Generate summary via LLM or fallback to extraction."""
+    def _get_summary(self, messages: list[dict], llm: LLM | None,
+                     layer: str = "summarize") -> str:
+        """Generate summary via LLM or fallback to extraction.
+
+        Args:
+            layer: "summarize" for Layer 2 (70%), "collapse" for Layer 3 (90%).
+        """
         flat = self._flatten(messages)
 
         if llm:
             try:
+                if layer == "collapse":
+                    system_prompt = (
+                        "紧急上下文压缩！上下文即将溢出，请极简输出。\n\n"
+                        "仅保留以下核心信息（每项最多1-2行）：\n"
+                        "- 正在处理的邮件主题和发件人\n"
+                        "- 尚未执行的关键操作\n"
+                        "- 紧急截止日期\n\n"
+                        "丢弃一切细节、解释和已完成的操作。"
+                    )
+                else:
+                    system_prompt = (
+                        "你是一个邮件助手的上下文压缩模块。请将以下对话压缩为简洁摘要。\n\n"
+                        "必须保留：\n"
+                        "- 邮件发件人/收件人及邮件主题\n"
+                        "- 关键决策与待办事项（含截止日期）\n"
+                        "- 紧急/重要标记\n"
+                        "- 当前任务状态与未完成操作\n\n"
+                        "应当丢弃：\n"
+                        "- 邮件正文的大段引用\n"
+                        "- 重复的来回确认\n"
+                        "- 已完成的中间步骤\n\n"
+                        "摘要格式：\n"
+                        "【邮件摘要】(列出涉及的关键邮件)\n"
+                        "【待办事项】(列出未完成任务)\n"
+                        "【当前状态】(一句话描述进展)"
+                    )
                 resp = llm.chat(
                     messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "Compress this conversation into a brief summary. "
-                                "Preserve: file paths edited, key decisions made, "
-                                "errors encountered, current task state. "
-                                "Drop: verbose command output, code listings, "
-                                "redundant back-and-forth."
-                            ),
-                        },
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": flat[:15000]},
                     ],
                 )
@@ -172,25 +194,33 @@ class ContextManager:
 
     @staticmethod
     def _extract_key_info(messages: list[dict]) -> str:
-        """Fallback: extract file paths, errors, and decisions without LLM."""
+        """Fallback: extract email addresses, urgent items, and subjects without LLM."""
         import re
-        files_seen = set()
-        errors = []
-        decisions = []
+        emails_seen = set()
+        urgent_lines = []
+        subject_lines = []
 
         for m in messages:
             text = m.get("content", "") or ""
-            # extract file paths
-            for match in re.finditer(r'[\w./\-]+\.\w{1,5}', text):
-                files_seen.add(match.group())
-            # extract error lines
+            # extract email addresses
+            for match in re.finditer(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', text):
+                emails_seen.add(match.group())
             for line in text.splitlines():
-                if 'error' in line.lower() or 'Error' in line:
-                    errors.append(line.strip()[:150])
+                stripped = line.strip()
+                # extract urgent/TODO lines
+                if any(kw in stripped.lower() for kw in
+                       ('紧急', 'urgent', 'todo', '截止', 'deadline', '重要', 'asap')):
+                    urgent_lines.append(stripped[:150])
+                # extract subject lines
+                if any(kw in stripped.lower() for kw in
+                       ('主题', 'subject', 're:', 'fwd:', '转发', '回复')):
+                    subject_lines.append(stripped[:150])
 
         parts = []
-        if files_seen:
-            parts.append(f"Files touched: {', '.join(sorted(files_seen)[:20])}")
-        if errors:
-            parts.append(f"Errors seen: {'; '.join(errors[:5])}")
-        return "\n".join(parts) or "(no extractable context)"
+        if emails_seen:
+            parts.append(f"相关邮箱: {', '.join(sorted(emails_seen)[:20])}")
+        if urgent_lines:
+            parts.append(f"紧急事项: {'; '.join(urgent_lines[:5])}")
+        if subject_lines:
+            parts.append(f"邮件主题: {'; '.join(subject_lines[:5])}")
+        return "\n".join(parts) or "(无可提取的邮件上下文)"
