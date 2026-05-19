@@ -6,7 +6,8 @@ import email
 from email.header import decode_header
 from email.utils import parseaddr
 from contextlib import contextmanager
-from bs4 import BeautifulSoup
+import re
+from bs4 import BeautifulSoup, Comment
 
 
 def decode_mime_header(value: str) -> str:
@@ -24,9 +25,160 @@ def decode_mime_header(value: str) -> str:
 
 
 def html_to_text(html_content: str) -> str:
-    """Convert HTML email body to plain text."""
+    """Convert HTML email body to structured Markdown text."""
+    if not html_content or not html_content.strip():
+        return ""
+
     soup = BeautifulSoup(html_content, "html.parser")
-    return soup.get_text(separator="\n", strip=True)
+
+    # Remove script and style tags
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+
+    result = _element_to_markdown(soup)
+
+    # Clean up excessive blank lines
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip()
+
+
+def _element_to_markdown(element):
+    """Recursively convert a BeautifulSoup element tree to Markdown text."""
+    # Text node (NavigableString)
+    if element.name is None:
+        if isinstance(element, Comment):
+            return ""
+        text = str(element)
+        text = re.sub(r"[ \t]+", " ", text)
+        return text
+
+    tag = element.name
+
+    # Pre-formatted text - preserve whitespace
+    if tag == "pre":
+        code_tag = element.find("code")
+        code_text = (code_tag or element).get_text()
+        return f"\n```\n{code_text}\n```\n"
+
+    # Headings
+    if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+        level = int(tag[1])
+        text = element.get_text(strip=True)
+        return f"\n{'#' * level} {text}\n"
+
+    # Horizontal rule
+    if tag == "hr":
+        return "\n---\n"
+
+    # Line break
+    if tag == "br":
+        return "\n"
+
+    # Inline formatting
+    if tag in ("strong", "b"):
+        text = element.get_text(strip=True)
+        return f"**{text}**" if text else ""
+
+    if tag in ("em", "i"):
+        text = element.get_text(strip=True)
+        return f"*{text}*" if text else ""
+
+    if tag in ("s", "strike", "del"):
+        text = element.get_text(strip=True)
+        return f"~~{text}~~" if text else ""
+
+    # Links
+    if tag == "a":
+        text = element.get_text(strip=True)
+        href = element.get("href", "")
+        if href and href != text:
+            return f"{text}({href})"
+        return text
+
+    # Images
+    if tag == "img":
+        alt = element.get("alt", "图片")
+        src = element.get("src", "")
+        return f"[{alt}]({src})" if src else f"[{alt}]"
+
+    # Blockquote
+    if tag == "blockquote":
+        inner = _children_to_markdown(element).strip()
+        lines = inner.split("\n")
+        return "\n" + "\n".join(f"> {line}" for line in lines) + "\n"
+
+    # Table
+    if tag == "table":
+        return _table_to_markdown(element)
+
+    # Ordered list
+    if tag == "ol":
+        items = []
+        for i, li in enumerate(element.find_all("li", recursive=False), 1):
+            inner = _children_to_markdown(li).strip()
+            items.append(f"{i}. {inner}")
+        return "\n" + "\n".join(items) + "\n"
+
+    # Unordered list
+    if tag == "ul":
+        items = []
+        for li in element.find_all("li", recursive=False):
+            inner = _children_to_markdown(li).strip()
+            items.append(f"- {inner}")
+        return "\n" + "\n".join(items) + "\n"
+
+    # Paragraph
+    if tag == "p":
+        inner = _children_to_markdown(element)
+        return f"\n{inner.strip()}\n"
+
+    # Block-level containers
+    if tag in ("div", "section", "article", "main", "header", "footer", "nav"):
+        inner = _children_to_markdown(element)
+        return f"\n{inner}\n"
+
+    # List item (fallback when not inside ol/ul handler)
+    if tag == "li":
+        inner = _children_to_markdown(element).strip()
+        return f"- {inner}\n"
+
+    # Default: process children
+    return _children_to_markdown(element)
+
+
+def _children_to_markdown(element):
+    """Convert all children of an element to Markdown."""
+    parts = []
+    for child in element.children:
+        parts.append(_element_to_markdown(child))
+    return "".join(parts)
+
+
+def _table_to_markdown(table):
+    """Convert HTML table to Markdown table."""
+    rows = []
+    for tr in table.find_all("tr"):
+        cells = []
+        for cell in tr.find_all(["td", "th"]):
+            cells.append(cell.get_text(strip=True))
+        if cells:
+            rows.append(cells)
+
+    if not rows:
+        return ""
+
+    max_cols = max(len(row) for row in rows)
+    for row in rows:
+        while len(row) < max_cols:
+            row.append("")
+
+    lines = []
+    lines.append("| " + " | ".join(rows[0]) + " |")
+    lines.append("| " + " | ".join(["---"] * max_cols) + " |")
+    for row in rows[1:]:
+        lines.append("| " + " | ".join(row) + " |")
+
+    return "\n" + "\n".join(lines) + "\n"
 
 
 def parse_email_message(msg: email.message.Message) -> dict:

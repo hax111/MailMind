@@ -110,14 +110,13 @@ class SearchEmailTool(Tool):
                         if query.lower() not in searchable:
                             continue
 
-                    body_preview = parsed["body"][:200] + ("..." if len(parsed["body"]) > 200 else "")
                     results.append(
                         f"--- 邮件 ---\n"
                         f"主题：{parsed['subject']}\n"
                         f"发件人：{parsed['from_name']} <{parsed['from_addr']}>\n"
                         f"日期：{parsed['date']}\n"
                         f"Message-ID：{parsed['message_id']}\n"
-                        f"正文预览：{body_preview}"
+                        f"正文：{parsed['body']}"
                     )
 
                 if not results:

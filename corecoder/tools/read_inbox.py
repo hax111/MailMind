@@ -66,15 +66,13 @@ class ReadInboxTool(Tool):
                     import email as email_lib
                     msg = email_lib.message_from_bytes(raw_email)
                     parsed = parse_email_message(msg)
-                    # Truncate body for preview
-                    body_preview = parsed["body"][:300] + ("..." if len(parsed["body"]) > 300 else "")
                     results.append(
                         f"--- 邮件 ---\n"
                         f"主题：{parsed['subject']}\n"
                         f"发件人：{parsed['from_name']} <{parsed['from_addr']}>\n"
                         f"日期：{parsed['date']}\n"
                         f"Message-ID：{parsed['message_id']}\n"
-                        f"正文预览：{body_preview}"
+                        f"正文：{parsed['body']}"
                     )
 
                 header = f"共找到 {len(mail_ids)} 封邮件，显示最新 {len(results)} 封：\n\n"
