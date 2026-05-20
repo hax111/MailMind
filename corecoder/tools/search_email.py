@@ -82,21 +82,21 @@ class SearchEmailTool(Tool):
                     # Use TEXT for full-text search
                     search_criteria = f'TEXT "{query}"'
 
-                status, data = conn.search(None, search_criteria)
+                status, data = conn.uid("search", None, search_criteria)
                 if status != "OK":
                     return f"搜索失败：{status}"
 
-                mail_ids = data[0].split()
-                if not mail_ids:
+                uids = data[0].split()
+                if not uids:
                     return f"未找到匹配「{query}」的邮件。"
 
                 # Get latest results
-                latest_ids = mail_ids[-limit:]
-                latest_ids.reverse()
+                latest_uids = uids[-limit:]
+                latest_uids.reverse()
 
                 results = []
-                for mid in latest_ids:
-                    status, msg_data = conn.fetch(mid, "(RFC822)")
+                for uid in latest_uids:
+                    status, msg_data = conn.uid("fetch", uid, "(RFC822)")
                     if status != "OK":
                         continue
                     raw_email = msg_data[0][1]
@@ -122,7 +122,7 @@ class SearchEmailTool(Tool):
                         f"主题：{parsed['subject']}\n"
                         f"发件人：{parsed['from_name']} <{parsed['from_addr']}>\n"
                         f"日期：{parsed['date']}\n"
-                        f"Message-ID：{parsed['message_id']}\n"
+                        f"UID：{uid.decode()}\n"
                         f"正文：{parsed['body']}"
                         f"{attachment_info}"
                     )
@@ -130,7 +130,7 @@ class SearchEmailTool(Tool):
                 if not results:
                     return f"未找到匹配「{query}」的邮件。"
 
-                header = f"搜索「{query}」共找到 {len(mail_ids)} 封邮件，显示 {len(results)} 封：\n\n"
+                header = f"搜索「{query}」共找到 {len(uids)} 封邮件，显示 {len(results)} 封：\n\n"
                 return header + "\n\n".join(results)
 
         except Exception as e:

@@ -45,21 +45,21 @@ class ReadInboxTool(Tool):
 
                 # Build search criteria
                 search_criteria = "UNSEEN" if unseen_only else "ALL"
-                status, data = conn.search(None, search_criteria)
+                status, data = conn.uid("search", None, search_criteria)
                 if status != "OK":
                     return f"搜索邮件失败：{status}"
 
-                mail_ids = data[0].split()
-                if not mail_ids:
+                uids = data[0].split()
+                if not uids:
                     return f"{'未读邮件箱' if unseen_only else '收件箱'}中没有邮件。"
 
-                # Get the latest `limit` emails (IDs are in ascending order)
-                latest_ids = mail_ids[-limit:]
-                latest_ids.reverse()  # Newest first
+                # Get the latest `limit` emails (UIDs are in ascending order)
+                latest_uids = uids[-limit:]
+                latest_uids.reverse()  # Newest first
 
                 results = []
-                for mid in latest_ids:
-                    status, msg_data = conn.fetch(mid, "(RFC822)")
+                for uid in latest_uids:
+                    status, msg_data = conn.uid("fetch", uid, "(RFC822)")
                     if status != "OK":
                         continue
                     raw_email = msg_data[0][1]
@@ -79,12 +79,12 @@ class ReadInboxTool(Tool):
                         f"主题：{parsed['subject']}\n"
                         f"发件人：{parsed['from_name']} <{parsed['from_addr']}>\n"
                         f"日期：{parsed['date']}\n"
-                        f"Message-ID：{parsed['message_id']}\n"
+                        f"UID：{uid.decode()}\n"
                         f"正文：{parsed['body']}"
                         f"{attachment_info}"
                     )
 
-                header = f"共找到 {len(mail_ids)} 封邮件，显示最新 {len(results)} 封：\n\n"
+                header = f"共找到 {len(uids)} 封邮件，显示最新 {len(results)} 封：\n\n"
                 return header + "\n\n".join(results)
 
         except imaplib.IMAP4.error as e:

@@ -10,15 +10,19 @@ from .email_connection import imap_connect, smtp_connect, parse_email_message
 class ReplyEmailTool(Tool):
     name = "reply_email"
     description = (
-        "回复指定邮件。会自动保持邮件线程（Message-ID / References）。"
-        "需要先通过 read_inbox 获取邮件的 Message-ID，回复前会展示预览。"
+        "回复指定邮件。会自动保持邮件线程（In-Reply-To / References）。"
+        "需要先通过 read_inbox 或 search_email 获取邮件的 folder 和 uid，回复前会展示预览。"
     )
     parameters = {
         "type": "object",
         "properties": {
-            "message_id": {
+            "folder": {
                 "type": "string",
-                "description": "要回复的邮件的 Message-ID",
+                "description": "邮件所在的 IMAP 文件夹，如 INBOX。来自 read_inbox 或 search_email 的输出。",
+            },
+            "uid": {
+                "type": "integer",
+                "description": "邮件的 IMAP UID，来自 read_inbox 或 search_email 的输出。",
             },
             "reply_body": {
                 "type": "string",
@@ -35,66 +39,42 @@ class ReplyEmailTool(Tool):
                 "default": False,
             },
         },
-        "required": ["message_id", "reply_body"],
+        "required": ["folder", "uid", "reply_body"],
     }
 
-    def _find_email_by_message_id(self, config, message_id: str) -> dict | None:
-        """Search all folders for an email with the given Message-ID."""
+    def _fetch_email_by_uid(self, config, folder: str, uid: int) -> dict | None:
+        """Fetch an email by its IMAP UID in the specified folder."""
+        import email as email_lib
         with imap_connect(config) as conn:
-            # List available folders
-            status, folder_list = conn.list()
-            folders = []
-            if status == "OK":
-                for folder_info in folder_list:
-                    if folder_info:
-                        parts = folder_info.decode().split(' "/" ')
-                        if len(parts) >= 2:
-                            folders.append(parts[-1].strip('"'))
+            conn.select(folder, readonly=True)
+            status, msg_data = conn.uid("fetch", str(uid), "(RFC822)")
+            if status != "OK" or not msg_data or msg_data[0] is None:
+                return None
+            raw_email = msg_data[0][1]
+            msg = email_lib.message_from_bytes(raw_email)
+            return parse_email_message(msg)
 
-            if not folders:
-                folders = ["INBOX"]
-
-            for folder in folders:
-                try:
-                    conn.select(folder, readonly=True)
-                    # Search by Message-ID header
-                    status, data = conn.search(None, f'HEADER Message-ID "{message_id}"')
-                    if status != "OK" or not data[0]:
-                        continue
-
-                    mail_ids = data[0].split()
-                    if not mail_ids:
-                        continue
-
-                    # Fetch the first match
-                    status, msg_data = conn.fetch(mail_ids[0], "(RFC822)")
-                    if status != "OK":
-                        continue
-
-                    import email as email_lib
-                    raw_email = msg_data[0][1]
-                    msg = email_lib.message_from_bytes(raw_email)
-                    return parse_email_message(msg)
-                except Exception:
-                    continue
-
-        return None
-
-    def execute(self, message_id: str, reply_body: str, quote_original: bool = True, confirmed: bool = False, **kwargs) -> str:
+    def execute(self, folder: str, uid: int, reply_body: str, quote_original: bool = True, confirmed: bool = False, **kwargs) -> str:
         from corecoder.config import Config
 
         config = Config.from_env()
         if not config.email_account or not config.email_auth_code:
             return "错误：邮箱账号或授权码未配置。请在 .env 文件中设置 EMAIL_ACCOUNT 和 EMAIL_AUTH_CODE。"
 
-        # Find the original email
+        # Fetch the original email by UID
         try:
-            original = self._find_email_by_message_id(config, message_id)
+            original = self._fetch_email_by_uid(config, folder, uid)
         except Exception as e:
             return f"查找原始邮件时出错：{type(e).__name__}: {e}"
 
         if not original:
-            return f"未找到 Message-ID 为 {message_id} 的邮件。请先用 read_inbox 查看邮件列表获取正确的 Message-ID。"
+            return (
+                f"未找到文件夹「{folder}」中 UID 为 {uid} 的邮件。\n"
+                f"可能原因：\n"
+                f"1. 该邮件已被删除或移至其他文件夹\n"
+                f"2. UID 已过期（邮箱发生了迁移或重建）\n"
+                f"请重新使用 read_inbox 或 search_email 获取最新的邮件列表。"
+            )
 
         # Build reply subject
         subject = original["subject"]
@@ -115,13 +95,14 @@ class ReplyEmailTool(Tool):
         msg["Date"] = email.utils.formatdate(localtime=True)
         msg["Message-ID"] = email.utils.make_msgid(domain=config.email_account.split("@")[-1])
 
-        # Thread headers
-        msg["In-Reply-To"] = message_id
+        # Thread headers — use Message-ID from the original email, not from LLM
+        original_message_id = original["message_id"]
+        msg["In-Reply-To"] = original_message_id
         refs = original.get("references", "")
         if refs:
-            msg["References"] = f"{refs} {message_id}"
+            msg["References"] = f"{refs} {original_message_id}"
         else:
-            msg["References"] = message_id
+            msg["References"] = original_message_id
 
         msg.attach(MIMEText(full_body, "plain", "utf-8"))
 
