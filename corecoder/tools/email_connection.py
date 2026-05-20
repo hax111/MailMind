@@ -194,13 +194,28 @@ def parse_email_message(msg: email.message.Message) -> dict:
 
     body_text = ""
     body_html = ""
+    attachments = []
 
     if msg.is_multipart():
         for part in msg.walk():
             content_type = part.get_content_type()
             disposition = str(part.get("Content-Disposition", ""))
-            if "attachment" in disposition:
-                continue
+
+            # Collect attachment metadata
+            if "attachment" in disposition or "inline" in disposition:
+                filename = part.get_filename()
+                if filename:
+                    filename = decode_mime_header(filename)
+                    payload = part.get_payload(decode=True)
+                    size = len(payload) if payload else 0
+                    attachments.append({
+                        "filename": filename,
+                        "content_type": content_type,
+                        "size": size,
+                    })
+                if "attachment" in disposition:
+                    continue  # Attachment content not added to body
+
             try:
                 payload = part.get_payload(decode=True)
                 if payload is None:
@@ -240,6 +255,8 @@ def parse_email_message(msg: email.message.Message) -> dict:
         "message_id": message_id,
         "references": references,
         "in_reply_to": in_reply_to,
+        "attachments": attachments,
+        "has_attachments": len(attachments) > 0,
     }
 
 

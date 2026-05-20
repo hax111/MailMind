@@ -66,6 +66,14 @@ class ReadInboxTool(Tool):
                     import email as email_lib
                     msg = email_lib.message_from_bytes(raw_email)
                     parsed = parse_email_message(msg)
+
+                    attachment_info = ""
+                    if parsed.get("has_attachments"):
+                        att_list = parsed["attachments"]
+                        attachment_info = "\n附件：" + "、".join(
+                            f"{a['filename']} ({a['size']} 字节)" for a in att_list
+                        )
+
                     results.append(
                         f"--- 邮件 ---\n"
                         f"主题：{parsed['subject']}\n"
@@ -73,6 +81,7 @@ class ReadInboxTool(Tool):
                         f"日期：{parsed['date']}\n"
                         f"Message-ID：{parsed['message_id']}\n"
                         f"正文：{parsed['body']}"
+                        f"{attachment_info}"
                     )
 
                 header = f"共找到 {len(mail_ids)} 封邮件，显示最新 {len(results)} 封：\n\n"

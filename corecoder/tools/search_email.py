@@ -110,6 +110,13 @@ class SearchEmailTool(Tool):
                         if query.lower() not in searchable:
                             continue
 
+                    attachment_info = ""
+                    if parsed.get("has_attachments"):
+                        att_list = parsed["attachments"]
+                        attachment_info = "\n附件：" + "、".join(
+                            f"{a['filename']} ({a['size']} 字节)" for a in att_list
+                        )
+
                     results.append(
                         f"--- 邮件 ---\n"
                         f"主题：{parsed['subject']}\n"
@@ -117,6 +124,7 @@ class SearchEmailTool(Tool):
                         f"日期：{parsed['date']}\n"
                         f"Message-ID：{parsed['message_id']}\n"
                         f"正文：{parsed['body']}"
+                        f"{attachment_info}"
                     )
 
                 if not results:
