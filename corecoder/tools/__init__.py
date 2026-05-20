@@ -11,6 +11,7 @@ from .read_inbox import ReadInboxTool
 from .send_email import SendEmailTool
 from .reply_email import ReplyEmailTool
 from .search_email import SearchEmailTool
+from .download_attachment import DownloadAttachmentTool
 
 ALL_TOOLS = [
     BashTool(),
@@ -25,6 +26,7 @@ ALL_TOOLS = [
     SendEmailTool(),
     ReplyEmailTool(),
     SearchEmailTool(),
+    DownloadAttachmentTool(),
 ]
 
 
