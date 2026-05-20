@@ -5,7 +5,8 @@ import imaplib
 import email as email_lib
 from pathlib import Path
 from .base import Tool
-from .email_connection import imap_connect, decode_mime_header, parse_email_message
+from .email_connection import decode_mime_header, parse_email_message
+from .email_connection_pool import ConnectionManager, CachedEmail, CachedAttachment
 
 
 # Dangerous file extensions (high risk)
@@ -90,7 +91,6 @@ def _analyze_risk(filename: str, content_type: str, size: int) -> list[dict]:
         })
 
     # 2. Double extension check
-    # Look for patterns like "report.pdf.exe", "data.xlsx.scr"
     base_ext = Path(base_name).suffix.lower()
     if base_ext and ext in DANGEROUS_EXTENSIONS:
         findings.append({
@@ -154,7 +154,6 @@ def _analyze_risk(filename: str, content_type: str, size: int) -> list[dict]:
             "icon": "✅",
             "message": "无双重扩展名",
         })
-        # Only check MIME match if there are expected mappings
         expected_exts = SAFE_MIME_MAP.get(content_type)
         if expected_exts and ext in expected_exts:
             findings.append({
@@ -229,43 +228,55 @@ class DownloadAttachmentTool(Tool):
 
     def _fetch_attachment(self, config, folder: str, uid: int, filename: str) -> dict | None:
         """Fetch a specific attachment from an email by folder+uid and filename."""
-        with imap_connect(config) as conn:
-            conn.select(folder, readonly=True)
-            status, msg_data = conn.uid("fetch", str(uid), "(RFC822)")
-            if status != "OK" or not msg_data or msg_data[0] is None:
-                return None
+        mgr = ConnectionManager.get_instance()
+        imap = mgr.get_imap(config)
+        imap.select(folder, readonly=True)
+        conn = imap.connection
 
-            raw_email = msg_data[0][1]
-            msg = email_lib.message_from_bytes(raw_email)
+        status, msg_data = conn.uid("fetch", str(uid), "(RFC822)")
+        if status != "OK" or not msg_data or msg_data[0] is None:
+            return None
 
-            # Parse email metadata for subject display
-            parsed = parse_email_message(msg)
+        raw_email = msg_data[0][1]
+        msg = email_lib.message_from_bytes(raw_email)
 
-            # Find the specific attachment
-            if msg.is_multipart():
-                for part in msg.walk():
-                    disposition = str(part.get("Content-Disposition", ""))
-                    if "attachment" in disposition or "inline" in disposition:
-                        att_filename = part.get_filename()
-                        if att_filename:
-                            att_filename = decode_mime_header(att_filename)
-                            if att_filename == filename:
-                                payload = part.get_payload(decode=True)
-                                content_type = part.get_content_type()
-                                size = len(payload) if payload else 0
-                                return {
-                                    "subject": parsed["subject"],
-                                    "filename": att_filename,
-                                    "content_type": content_type,
-                                    "size": size,
-                                    "payload": payload,
-                                    "attachments": parsed["attachments"],
-                                }
-            return {
-                "subject": parsed["subject"],
-                "filename": None,
-                "attachments": parsed["attachments"],
-            }
+        # Parse email metadata for subject display
+        parsed = parse_email_message(msg)
+
+        # Find the specific attachment
+        if msg.is_multipart():
+            for part in msg.walk():
+                disposition = str(part.get("Content-Disposition", ""))
+                if "attachment" in disposition or "inline" in disposition:
+                    att_filename = part.get_filename()
+                    if att_filename:
+                        att_filename = decode_mime_header(att_filename)
+                        if att_filename == filename:
+                            payload = part.get_payload(decode=True)
+                            content_type = part.get_content_type()
+                            size = len(payload) if payload else 0
+                            return {
+                                "subject": parsed["subject"],
+                                "filename": att_filename,
+                                "content_type": content_type,
+                                "size": size,
+                                "payload": payload,
+                                "attachments": parsed["attachments"],
+                                # Extra fields for caching
+                                "message_id": parsed["message_id"],
+                                "references": parsed["references"],
+                                "in_reply_to": parsed["in_reply_to"],
+                                "from_name": parsed["from_name"],
+                                "from_addr": parsed["from_addr"],
+                                "to": parsed["to"],
+                                "date": parsed["date"],
+                                "body": parsed["body"],
+                            }
+        return {
+            "subject": parsed["subject"],
+            "filename": None,
+            "attachments": parsed["attachments"],
+        }
 
     def execute(self, folder: str, uid: int, filename: str, save_dir: str = "", confirmed: bool = False, **kwargs) -> str:
         from corecoder.config import Config
@@ -274,51 +285,92 @@ class DownloadAttachmentTool(Tool):
         if not config.email_account or not config.email_auth_code:
             return "错误：邮箱账号或授权码未配置。请在 .env 文件中设置 EMAIL_ACCOUNT 和 EMAIL_AUTH_CODE。"
 
-        # Fetch the attachment
-        try:
-            result = self._fetch_attachment(config, folder, uid, filename)
-        except imaplib.IMAP4.error as e:
-            return f"IMAP 连接错误：{e}\n请检查邮箱账号和授权码是否正确。"
-        except Exception as e:
-            return f"获取附件时出错：{type(e).__name__}: {e}"
+        mgr = ConnectionManager.get_instance()
+        cache = mgr.cache
 
-        # Email not found
-        if result is None:
-            return (
-                f"未找到文件夹「{folder}」中 UID 为 {uid} 的邮件。\n"
-                f"可能原因：\n"
-                f"1. 该邮件已被删除或移至其他文件夹\n"
-                f"2. UID 已过期（邮箱发生了迁移或重建）\n"
-                f"请重新使用 read_inbox 或 search_email 获取最新的邮件列表。"
-            )
-
-        # Attachment not found
-        if result.get("filename") is None:
-            attachments = result.get("attachments", [])
-            if not attachments:
-                return f"邮件「{result['subject']}」没有附件。"
-            att_list = "\n".join(
-                f"  - {a['filename']} ({_format_size(a['size'])})"
-                for a in attachments
-            )
-            return (
-                f"邮件「{result['subject']}」中未找到附件「{filename}」。\n"
-                f"该邮件的附件列表：\n{att_list}\n"
-                f"请检查文件名是否正确。"
-            )
-
-        # Resolve save directory
+        # Resolve save directory (needed for preview too)
         if save_dir:
             save_path_dir = Path(save_dir)
         else:
             save_path_dir = Path.home() / "Downloads"
-
         save_path = save_path_dir / filename
-        risk_findings = _analyze_risk(filename, result["content_type"], result["size"])
 
         # ---- Preview mode (not confirmed) ----
         if not confirmed:
-            # Build risk analysis section
+            # Try cache first
+            cached_att = cache.get_attachment(folder, uid, filename)
+            if cached_att:
+                result = {
+                    "subject": "",  # subject not in CachedAttachment, but we can get from cached email
+                    "filename": cached_att.filename,
+                    "content_type": cached_att.content_type,
+                    "size": cached_att.size,
+                    "payload": cached_att.payload,
+                    "attachments": [],
+                }
+                # Try to get subject from cached email
+                cached_email = cache.get_email(folder, uid)
+                if cached_email:
+                    result["subject"] = cached_email.subject
+                    result["attachments"] = cached_email.attachments
+            else:
+                # Fetch from IMAP
+                try:
+                    result = self._fetch_attachment(config, folder, uid, filename)
+                except imaplib.IMAP4.error as e:
+                    return f"IMAP 连接错误：{e}\n请检查邮箱账号和授权码是否正确。"
+                except Exception as e:
+                    return f"获取附件时出错：{type(e).__name__}: {e}"
+
+                # Email not found
+                if result is None:
+                    return (
+                        f"未找到文件夹「{folder}」中 UID 为 {uid} 的邮件。\n"
+                        f"可能原因：\n"
+                        f"1. 该邮件已被删除或移至其他文件夹\n"
+                        f"2. UID 已过期（邮箱发生了迁移或重建）\n"
+                        f"请重新使用 read_inbox 或 search_email 获取最新的邮件列表。"
+                    )
+
+                # Attachment not found
+                if result.get("filename") is None:
+                    attachments = result.get("attachments", [])
+                    if not attachments:
+                        return f"邮件「{result['subject']}」没有附件。"
+                    att_list = "\n".join(
+                        f"  - {a['filename']} ({_format_size(a['size'])})"
+                        for a in attachments
+                    )
+                    return (
+                        f"邮件「{result['subject']}」中未找到附件「{filename}」。\n"
+                        f"该邮件的附件列表：\n{att_list}\n"
+                        f"请检查文件名是否正确。"
+                    )
+
+                # Cache email metadata and attachment payload
+                cache.put_email(CachedEmail(
+                    folder=folder, uid=uid,
+                    message_id=result.get("message_id", ""),
+                    references=result.get("references", ""),
+                    in_reply_to=result.get("in_reply_to", ""),
+                    subject=result.get("subject", ""),
+                    from_name=result.get("from_name", ""),
+                    from_addr=result.get("from_addr", ""),
+                    to=result.get("to", ""),
+                    date=result.get("date", ""),
+                    body=result.get("body", ""),
+                    attachments=result.get("attachments", []),
+                ))
+                cache.put_attachment(CachedAttachment(
+                    folder=folder, uid=uid,
+                    filename=result["filename"],
+                    content_type=result["content_type"],
+                    size=result["size"],
+                    payload=result["payload"],
+                ))
+
+            # Build risk analysis
+            risk_findings = _analyze_risk(filename, result["content_type"], result["size"])
             risk_lines = []
             has_high_risk = False
             for finding in risk_findings:
@@ -355,6 +407,48 @@ class DownloadAttachmentTool(Tool):
             return preview
 
         # ---- Confirmed: download ----
+        # Try cache first for the payload
+        cached_att = cache.get_attachment(folder, uid, filename)
+        if cached_att:
+            payload = cached_att.payload
+            size = cached_att.size
+            content_type = cached_att.content_type
+        else:
+            # Cache miss (likely TTL expired), need to re-fetch
+            try:
+                result = self._fetch_attachment(config, folder, uid, filename)
+            except imaplib.IMAP4.error as e:
+                return f"IMAP 连接错误：{e}\n请检查邮箱账号和授权码是否正确。"
+            except Exception as e:
+                return f"获取附件时出错：{type(e).__name__}: {e}"
+
+            if result is None:
+                return (
+                    f"未找到文件夹「{folder}」中 UID 为 {uid} 的邮件。\n"
+                    f"可能原因：\n"
+                    f"1. 该邮件已被删除或移至其他文件夹\n"
+                    f"2. UID 已过期（邮箱发生了迁移或重建）\n"
+                    f"请重新使用 read_inbox 或 search_email 获取最新的邮件列表。"
+                )
+
+            if result.get("filename") is None:
+                attachments = result.get("attachments", [])
+                if not attachments:
+                    return f"邮件「{result['subject']}」没有附件。"
+                att_list = "\n".join(
+                    f"  - {a['filename']} ({_format_size(a['size'])})"
+                    for a in attachments
+                )
+                return (
+                    f"邮件「{result['subject']}」中未找到附件「{filename}」。\n"
+                    f"该邮件的附件列表：\n{att_list}\n"
+                    f"请检查文件名是否正确。"
+                )
+
+            payload = result["payload"]
+            size = result["size"]
+            content_type = result["content_type"]
+
         try:
             # Create directory if not exists
             save_path_dir.mkdir(parents=True, exist_ok=True)
@@ -364,13 +458,13 @@ class DownloadAttachmentTool(Tool):
 
             # Write file
             with open(actual_save_path, "wb") as f:
-                f.write(result["payload"])
+                f.write(payload)
 
             return (
                 f"✅ 附件下载成功！\n"
                 f"文件名：{filename}\n"
                 f"保存路径：{actual_save_path}\n"
-                f"文件大小：{_format_size(result['size'])}"
+                f"文件大小：{_format_size(size)}"
             )
 
         except PermissionError:

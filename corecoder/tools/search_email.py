@@ -1,7 +1,8 @@
 """Search email tool - search emails by various criteria."""
 
 from .base import Tool
-from .email_connection import imap_connect, parse_email_message
+from .email_connection import parse_email_message
+from .email_connection_pool import ConnectionManager
 
 
 class SearchEmailTool(Tool):
@@ -61,77 +62,79 @@ class SearchEmailTool(Tool):
             return "错误：邮箱账号或授权码未配置。请在 .env 文件中设置 EMAIL_ACCOUNT 和 EMAIL_AUTH_CODE。"
 
         try:
-            with imap_connect(config) as conn:
-                conn.select(folder, readonly=True)
+            mgr = ConnectionManager.get_instance()
+            imap = mgr.get_imap(config)
+            imap.select(folder, readonly=True)
+            conn = imap.connection
 
-                # Build IMAP search criteria
-                criteria_parts = []
-                if from_addr:
-                    criteria_parts.append(f'FROM "{from_addr}"')
-                if subject:
-                    criteria_parts.append(f'SUBJECT "{subject}"')
-                if since_date:
-                    criteria_parts.append(f'SINCE {since_date.replace("-", "-")}')
-                if before_date:
-                    criteria_parts.append(f'BEFORE {before_date.replace("-", "-")}')
+            # Build IMAP search criteria
+            criteria_parts = []
+            if from_addr:
+                criteria_parts.append(f'FROM "{from_addr}"')
+            if subject:
+                criteria_parts.append(f'SUBJECT "{subject}"')
+            if since_date:
+                criteria_parts.append(f'SINCE {since_date.replace("-", "-")}')
+            if before_date:
+                criteria_parts.append(f'BEFORE {before_date.replace("-", "-")}')
 
-                # If specific criteria exist, use them; otherwise search by keyword
-                if criteria_parts:
-                    search_criteria = " ".join(criteria_parts)
-                else:
-                    # Use TEXT for full-text search
-                    search_criteria = f'TEXT "{query}"'
+            # If specific criteria exist, use them; otherwise search by keyword
+            if criteria_parts:
+                search_criteria = " ".join(criteria_parts)
+            else:
+                # Use TEXT for full-text search
+                search_criteria = f'TEXT "{query}"'
 
-                status, data = conn.uid("search", None, search_criteria)
+            status, data = conn.uid("search", None, search_criteria)
+            if status != "OK":
+                return f"搜索失败：{status}"
+
+            uids = data[0].split()
+            if not uids:
+                return f"未找到匹配「{query}」的邮件。"
+
+            # Get latest results
+            latest_uids = uids[-limit:]
+            latest_uids.reverse()
+
+            results = []
+            for uid in latest_uids:
+                status, msg_data = conn.uid("fetch", uid, "(RFC822)")
                 if status != "OK":
-                    return f"搜索失败：{status}"
+                    continue
+                raw_email = msg_data[0][1]
+                import email as email_lib
+                msg = email_lib.message_from_bytes(raw_email)
+                parsed = parse_email_message(msg)
 
-                uids = data[0].split()
-                if not uids:
-                    return f"未找到匹配「{query}」的邮件。"
-
-                # Get latest results
-                latest_uids = uids[-limit:]
-                latest_uids.reverse()
-
-                results = []
-                for uid in latest_uids:
-                    status, msg_data = conn.uid("fetch", uid, "(RFC822)")
-                    if status != "OK":
+                # If we used specific criteria but not TEXT, also filter by query keyword
+                if criteria_parts and query:
+                    searchable = f"{parsed['subject']} {parsed['body']}".lower()
+                    if query.lower() not in searchable:
                         continue
-                    raw_email = msg_data[0][1]
-                    import email as email_lib
-                    msg = email_lib.message_from_bytes(raw_email)
-                    parsed = parse_email_message(msg)
 
-                    # If we used specific criteria but not TEXT, also filter by query keyword
-                    if criteria_parts and query:
-                        searchable = f"{parsed['subject']} {parsed['body']}".lower()
-                        if query.lower() not in searchable:
-                            continue
-
-                    attachment_info = ""
-                    if parsed.get("has_attachments"):
-                        att_list = parsed["attachments"]
-                        attachment_info = "\n附件：" + "、".join(
-                            f"{a['filename']} ({a['size']} 字节)" for a in att_list
-                        )
-
-                    results.append(
-                        f"--- 邮件 ---\n"
-                        f"主题：{parsed['subject']}\n"
-                        f"发件人：{parsed['from_name']} <{parsed['from_addr']}>\n"
-                        f"日期：{parsed['date']}\n"
-                        f"UID：{uid.decode()}\n"
-                        f"正文：{parsed['body']}"
-                        f"{attachment_info}"
+                attachment_info = ""
+                if parsed.get("has_attachments"):
+                    att_list = parsed["attachments"]
+                    attachment_info = "\n附件：" + "、".join(
+                        f"{a['filename']} ({a['size']} 字节)" for a in att_list
                     )
 
-                if not results:
-                    return f"未找到匹配「{query}」的邮件。"
+                results.append(
+                    f"--- 邮件 ---\n"
+                    f"主题：{parsed['subject']}\n"
+                    f"发件人：{parsed['from_name']} <{parsed['from_addr']}>\n"
+                    f"日期：{parsed['date']}\n"
+                    f"UID：{uid.decode()}\n"
+                    f"正文：{parsed['body']}"
+                    f"{attachment_info}"
+                )
 
-                header = f"搜索「{query}」共找到 {len(uids)} 封邮件，显示 {len(results)} 封：\n\n"
-                return header + "\n\n".join(results)
+            if not results:
+                return f"未找到匹配「{query}」的邮件。"
+
+            header = f"搜索「{query}」共找到 {len(uids)} 封邮件，显示 {len(results)} 封：\n\n"
+            return header + "\n\n".join(results)
 
         except Exception as e:
             return f"搜索邮件时出错：{type(e).__name__}: {e}"

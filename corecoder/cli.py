@@ -105,6 +105,16 @@ def _run_once(agent: Agent, prompt: str):
 
     agent.chat(prompt, on_token=on_token, on_tool=on_tool)
     print()
+    _cleanup()
+
+
+def _cleanup():
+    """Clean up resources before exit."""
+    try:
+        from .tools.email_connection_pool import ConnectionManager
+        ConnectionManager.get_instance().close_all()
+    except Exception:
+        pass
 
 
 def _repl(agent: Agent, config: Config):
@@ -141,6 +151,7 @@ def _repl(agent: Agent, config: Config):
                 prompt_continuation="...  ",
             ).strip()
         except (EOFError, KeyboardInterrupt):
+            _cleanup()
             console.print("\nBye!")
             break
 
@@ -149,6 +160,7 @@ def _repl(agent: Agent, config: Config):
 
         # built-in commands
         if user_input.lower() in ("quit", "exit", "/quit", "/exit"):
+            _cleanup()
             break
         if user_input == "/help":
             _show_help()

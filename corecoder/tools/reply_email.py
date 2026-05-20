@@ -4,7 +4,8 @@ import email.utils
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from .base import Tool
-from .email_connection import imap_connect, smtp_connect, parse_email_message
+from .email_connection import parse_email_message
+from .email_connection_pool import ConnectionManager, CachedEmail
 
 
 class ReplyEmailTool(Tool):
@@ -45,14 +46,21 @@ class ReplyEmailTool(Tool):
     def _fetch_email_by_uid(self, config, folder: str, uid: int) -> dict | None:
         """Fetch an email by its IMAP UID in the specified folder."""
         import email as email_lib
-        with imap_connect(config) as conn:
-            conn.select(folder, readonly=True)
+        import imaplib
+
+        try:
+            mgr = ConnectionManager.get_instance()
+            imap = mgr.get_imap(config)
+            imap.select(folder, readonly=True)
+            conn = imap.connection
             status, msg_data = conn.uid("fetch", str(uid), "(RFC822)")
             if status != "OK" or not msg_data or msg_data[0] is None:
                 return None
             raw_email = msg_data[0][1]
             msg = email_lib.message_from_bytes(raw_email)
             return parse_email_message(msg)
+        except imaplib.IMAP4.error:
+            return None
 
     def execute(self, folder: str, uid: int, reply_body: str, quote_original: bool = True, confirmed: bool = False, **kwargs) -> str:
         from corecoder.config import Config
@@ -61,20 +69,55 @@ class ReplyEmailTool(Tool):
         if not config.email_account or not config.email_auth_code:
             return "错误：邮箱账号或授权码未配置。请在 .env 文件中设置 EMAIL_ACCOUNT 和 EMAIL_AUTH_CODE。"
 
-        # Fetch the original email by UID
-        try:
-            original = self._fetch_email_by_uid(config, folder, uid)
-        except Exception as e:
-            return f"查找原始邮件时出错：{type(e).__name__}: {e}"
+        mgr = ConnectionManager.get_instance()
+        cache = mgr.cache
 
-        if not original:
-            return (
-                f"未找到文件夹「{folder}」中 UID 为 {uid} 的邮件。\n"
-                f"可能原因：\n"
-                f"1. 该邮件已被删除或移至其他文件夹\n"
-                f"2. UID 已过期（邮箱发生了迁移或重建）\n"
-                f"请重新使用 read_inbox 或 search_email 获取最新的邮件列表。"
-            )
+        # Try cache first, then fetch if needed
+        cached = cache.get_email(folder, uid)
+        if cached:
+            original = {
+                "subject": cached.subject,
+                "from_name": cached.from_name,
+                "from_addr": cached.from_addr,
+                "to": cached.to,
+                "date": cached.date,
+                "body": cached.body,
+                "message_id": cached.message_id,
+                "references": cached.references,
+                "in_reply_to": cached.in_reply_to,
+                "attachments": cached.attachments,
+                "has_attachments": len(cached.attachments) > 0,
+            }
+        else:
+            try:
+                original = self._fetch_email_by_uid(config, folder, uid)
+            except Exception as e:
+                return f"查找原始邮件时出错：{type(e).__name__}: {e}"
+
+            if not original:
+                return (
+                    f"未找到文件夹「{folder}」中 UID 为 {uid} 的邮件。\n"
+                    f"可能原因：\n"
+                    f"1. 该邮件已被删除或移至其他文件夹\n"
+                    f"2. UID 已过期（邮箱发生了迁移或重建）\n"
+                    f"请重新使用 read_inbox 或 search_email 获取最新的邮件列表。"
+                )
+
+            # Cache the email data for the confirmation phase
+            cache.put_email(CachedEmail(
+                folder=folder,
+                uid=uid,
+                message_id=original.get("message_id", ""),
+                references=original.get("references", ""),
+                in_reply_to=original.get("in_reply_to", ""),
+                subject=original.get("subject", ""),
+                from_name=original.get("from_name", ""),
+                from_addr=original.get("from_addr", ""),
+                to=original.get("to", ""),
+                date=original.get("date", ""),
+                body=original.get("body", ""),
+                attachments=original.get("attachments", []),
+            ))
 
         # Build reply subject
         subject = original["subject"]
@@ -124,8 +167,9 @@ class ReplyEmailTool(Tool):
 
         # Confirmed: send
         try:
-            with smtp_connect(config) as conn:
-                conn.sendmail(config.email_account, [original["from_addr"]], msg.as_string())
+            smtp = mgr.get_smtp(config)
+            conn = smtp.connection
+            conn.sendmail(config.email_account, [original["from_addr"]], msg.as_string())
             return f"✅ 回复已发送！\n收件人：{original['from_addr']}\n主题：{subject}"
         except Exception as e:
             return f"发送回复时出错：{type(e).__name__}: {e}"

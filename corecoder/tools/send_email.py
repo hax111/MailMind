@@ -5,7 +5,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from .base import Tool
-from .email_connection import smtp_connect
+from .email_connection_pool import ConnectionManager
 
 
 class SendEmailTool(Tool):
@@ -89,8 +89,10 @@ class SendEmailTool(Tool):
             all_recipients.extend([addr.strip() for addr in cc.split(",")])
 
         try:
-            with smtp_connect(config) as conn:
-                conn.sendmail(config.email_account, all_recipients, msg.as_string())
+            mgr = ConnectionManager.get_instance()
+            smtp = mgr.get_smtp(config)
+            conn = smtp.connection
+            conn.sendmail(config.email_account, all_recipients, msg.as_string())
             return f"✅ 邮件已成功发送！\n收件人：{to}\n主题：{subject}"
         except smtplib.SMTPAuthenticationError:
             return "错误：SMTP 认证失败，请检查邮箱授权码是否正确。"

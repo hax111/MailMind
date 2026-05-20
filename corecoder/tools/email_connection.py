@@ -1,11 +1,8 @@
-"""Email connection utilities - shared IMAP/SMTP connection management."""
+"""Email connection utilities - shared email parsing functions."""
 
-import imaplib
-import smtplib
 import email
 from email.header import decode_header
 from email.utils import parseaddr
-from contextlib import contextmanager
 import re
 from bs4 import BeautifulSoup, Comment
 
@@ -258,29 +255,3 @@ def parse_email_message(msg: email.message.Message) -> dict:
         "attachments": attachments,
         "has_attachments": len(attachments) > 0,
     }
-
-
-@contextmanager
-def imap_connect(config):
-    """Context manager for IMAP connection."""
-    conn = imaplib.IMAP4_SSL(config.imap_server, config.imap_port)
-    try:
-        conn.login(config.email_account, config.email_auth_code)
-        yield conn
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-        conn.logout()
-
-
-@contextmanager
-def smtp_connect(config):
-    """Context manager for SMTP connection."""
-    conn = smtplib.SMTP_SSL(config.smtp_server, config.smtp_port)
-    try:
-        conn.login(config.email_account, config.email_auth_code)
-        yield conn
-    finally:
-        conn.quit()
