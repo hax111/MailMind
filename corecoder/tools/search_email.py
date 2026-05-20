@@ -64,8 +64,7 @@ class SearchEmailTool(Tool):
         try:
             mgr = ConnectionManager.get_instance()
             imap = mgr.get_imap(config)
-            imap.select(folder, readonly=True)
-            conn = imap.connection
+            conn = imap.select(folder, readonly=True)
 
             # Build IMAP search criteria
             criteria_parts = []

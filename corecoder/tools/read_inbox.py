@@ -45,8 +45,7 @@ class ReadInboxTool(Tool):
         try:
             mgr = ConnectionManager.get_instance()
             imap = mgr.get_imap(config)
-            imap.select(folder, readonly=True)
-            conn = imap.connection
+            conn = imap.select(folder, readonly=True)
 
             # Build search criteria
             search_criteria = "UNSEEN" if unseen_only else "ALL"

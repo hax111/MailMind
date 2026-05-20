@@ -28,17 +28,38 @@ class IMAPConnection:
             self._reconnect()
         return self._conn
 
-    def select(self, folder: str, readonly: bool = True):
-        """选择文件夹 — 智能跳过已选中的文件夹。"""
+    def select(self, folder: str, readonly: bool = True) -> imaplib.IMAP4_SSL:
+        """选择文件夹 — 先确保连接存活，再判断是否跳过。返回连接对象。
+
+        关键：先调用 self.connection 触发存活检查/重连，避免在连接已断时
+        因 _selected_folder 命中而跳过选择文件夹。
+        """
+        conn = self.connection  # 1. 确保连接存活（可能触发重连，重连后 _selected_folder=None）
         if self._selected_folder == folder:
-            return  # 已选中，跳过
+            return conn         # 2. 连接存活且文件夹已选中，直接返回
         if self._selected_folder is not None:
             try:
-                self._conn.close()  # IMAP 要求先 close 当前文件夹
+                conn.close()    # 3. 用 conn（经存活验证）而非 self._conn
             except Exception:
                 pass
-        self.connection.select(folder, readonly=readonly)
+        conn.select(folder, readonly=readonly)
         self._selected_folder = folder
+        return conn
+
+    def force_close(self):
+        """强制关闭连接（重试前调用，确保下次获取全新连接）。"""
+        if self._conn is not None:
+            try:
+                if self._selected_folder:
+                    self._conn.close()
+            except Exception:
+                pass
+            try:
+                self._conn.logout()
+            except Exception:
+                pass
+        self._conn = None
+        self._selected_folder = None
 
     def _connect(self):
         """建立新连接。"""
