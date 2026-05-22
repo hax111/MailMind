@@ -72,11 +72,24 @@ class ContextManager:
 
         This mirrors Claude Code's HISTORY_SNIP which replaces old tool outputs
         with a one-line summary to reclaim context space.
+
+        The most recent 3 tool messages are protected from snipping, as the LLM
+        may not have consumed them yet (e.g., right after tool execution in the
+        agent loop). Older tool outputs are safe to snip because the LLM has
+        already processed them, and the email assistant will re-invoke tools
+        rather than relying on cached results for fresh data.
         """
+        # Find indices of all tool messages
+        tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+
+        # Protect the most recent 3 tool messages (LLM hasn't consumed them yet)
+        protected = set(tool_indices[-3:]) if tool_indices else set()
+
         changed = False
-        for m in messages:
-            if m.get("role") != "tool":
+        for idx in tool_indices:
+            if idx in protected:
                 continue
+            m = messages[idx]
             content = m.get("content", "")
             if len(content) <= 1500:
                 continue
