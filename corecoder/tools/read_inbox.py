@@ -10,8 +10,12 @@ from .email_connection_pool import ConnectionManager
 class ReadInboxTool(Tool):
     name = "read_inbox"
     description = (
-        "读取邮箱收件箱中的邮件。可指定读取数量和文件夹。"
-        "返回邮件列表，包含主题、发件人、日期和正文摘要。"
+        "从 IMAP 服务器实时读取邮箱中的最新邮件。"
+        "每次调用都会连接服务器获取当前最新数据。"
+        "适用于：用户首次查看邮件、查看最新邮件、检查新邮件。"
+        "不适用于：对已知 UID 的邮件执行后续操作（此时应直接用 UID 调用对应工具）。"
+        "可指定读取数量和文件夹。"
+        "返回邮件列表，包含主题、发件人、日期、UID 和正文摘要。"
     )
     parameters = {
         "type": "object",

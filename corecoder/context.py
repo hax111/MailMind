@@ -101,7 +101,8 @@ class ContextManager:
                 m["content"] = (
                     content[:half]
                     + f"\n... ({len(lines)} lines, {len(content)} chars, "
-                    f"snipped {len(content) - 2 * half} chars to save context) ...\n"
+                    f"snipped {len(content) - 2 * half} chars to save context. "
+                    f"NOTE: This data may be outdated or incomplete — re-invoke the tool for full, fresh results.) ...\n"
                     + content[-half:]
                 )
                 changed = True
@@ -109,7 +110,8 @@ class ContextManager:
             # keep first 3 + last 3 lines
             snipped = (
                 "\n".join(lines[:3])
-                + f"\n... ({len(lines)} lines, snipped to save context) ...\n"
+                + f"\n... ({len(lines)} lines, snipped to save context. "
+                f"NOTE: This data may be outdated or incomplete — re-invoke the tool for full, fresh results.) ...\n"
                 + "\n".join(lines[-3:])
             )
             m["content"] = snipped

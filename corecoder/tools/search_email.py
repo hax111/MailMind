@@ -8,8 +8,12 @@ from .email_connection_pool import ConnectionManager
 class SearchEmailTool(Tool):
     name = "search_email"
     description = (
-        "搜索邮件。支持按发件人、主题关键词、日期范围等条件搜索。"
-        "返回匹配的邮件列表，包含主题、发件人、日期和正文摘要。"
+        "从 IMAP 服务器实时搜索邮件。"
+        "每次调用都会连接服务器执行搜索。"
+        "适用于：用户需要搜索特定条件的邮件。"
+        "不适用于：对已知 UID 的邮件执行后续操作。"
+        "支持按发件人、主题关键词、日期范围等条件搜索。"
+        "返回匹配的邮件列表，包含主题、发件人、日期、UID 和正文摘要。"
     )
     parameters = {
         "type": "object",
