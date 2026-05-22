@@ -248,7 +248,7 @@ def parse_email_message(msg: email.message.Message) -> dict:
         "from_addr": from_addr,
         "to": to_raw,
         "date": date,
-        "body": body[:5000],  # Truncate very long bodies
+        "body": body,  # Truncate very long bodies
         "message_id": message_id,
         "references": references,
         "in_reply_to": in_reply_to,
