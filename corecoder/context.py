@@ -95,6 +95,16 @@ class ContextManager:
                 continue
             lines = content.splitlines()
             if len(lines) <= 6:
+                # Few lines but very long content (e.g., base64, long JSON):
+                # truncate by character count instead of skipping
+                half = 700
+                m["content"] = (
+                    content[:half]
+                    + f"\n... ({len(lines)} lines, {len(content)} chars, "
+                    f"snipped {len(content) - 2 * half} chars to save context) ...\n"
+                    + content[-half:]
+                )
+                changed = True
                 continue
             # keep first 3 + last 3 lines
             snipped = (
