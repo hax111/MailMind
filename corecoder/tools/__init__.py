@@ -12,6 +12,7 @@ from .send_email import SendEmailTool
 from .reply_email import ReplyEmailTool
 from .search_email import SearchEmailTool
 from .download_attachment import DownloadAttachmentTool
+from .list_folders import ListFoldersTool
 
 ALL_TOOLS = [
     BashTool(),
@@ -22,6 +23,7 @@ ALL_TOOLS = [
     GrepTool(),
     AgentTool(),
     # 邮件工具
+    ListFoldersTool(),
     ReadInboxTool(),
     SendEmailTool(),
     ReplyEmailTool(),
