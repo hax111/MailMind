@@ -88,8 +88,7 @@ class SearchEmailTool(Tool):
                 # Use TEXT for full-text search
                 search_criteria = f'TEXT "{query}"'
 
-            # CHARSET UTF-8 确保中文等非ASCII关键词能被正确解析
-            status, data = conn.uid("search", None, "CHARSET", "UTF-8", search_criteria)
+            status, data = conn.uid("search", None, search_criteria)
             if status != "OK":
                 return f"搜索失败：{status}"
 
@@ -113,7 +112,7 @@ class SearchEmailTool(Tool):
 
                 # If we used specific criteria but not TEXT, also filter by query keyword
                 if criteria_parts and query:
-                    searchable = f"{parsed['subject']} {parsed['body']}".lower()
+                    searchable = f"{parsed['subject']} {parsed['body']} {parsed['from_name']} {parsed['from_addr']}".lower()
                     if query.lower() not in searchable:
                         continue
 
