@@ -34,6 +34,10 @@ dependencies = [
     "python-dotenv>=1.0",
     "beautifulsoup4>=4.12",
     "keyring>=24.0",
+    "langchain-community>=0.1.0",
+    "langchain-core>=0.1.0",
+    "pypdf>=4.0",
+    "docx2txt>=0.8",
 ]
 
 [tool.hatch.build.targets.wheel]
