@@ -33,7 +33,7 @@ class AnalyzeAttachmentTool(Tool):
     name = "analyze_attachment"
     description = (
         "分析邮件附件的内容并回答用户关于附件的问题。"
-        "当用户明确想了解附件内容时使用，如"附件讲了什么""PDF 里的关键信息是什么"。"
+        "当用户明确想了解附件内容时使用，如「附件讲了什么」「PDF 里的关键信息是什么」。"
         "会启动一个专门的文档分析子助手来解析附件并回答问题。"
     )
     parameters = {
@@ -41,7 +41,7 @@ class AnalyzeAttachmentTool(Tool):
         "properties": {
             "task": {
                 "type": "string",
-                "description": "用户关于附件的具体问题或分析要求，如"解析这份 PDF 的核心内容"。",
+                "description": "用户关于附件的具体问题或分析要求，如「解析这份 PDF 的核心内容」。",
             },
         },
         "required": ["task"],
