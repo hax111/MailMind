@@ -88,7 +88,8 @@ class SearchEmailTool(Tool):
                 # Use TEXT for full-text search
                 search_criteria = f'TEXT "{query}"'
 
-            status, data = conn.uid("search", None, search_criteria)
+            # CHARSET UTF-8 确保中文等非ASCII关键词能被正确解析
+            status, data = conn.uid("search", None, "CHARSET", "UTF-8", search_criteria)
             if status != "OK":
                 return f"搜索失败：{status}"
 
