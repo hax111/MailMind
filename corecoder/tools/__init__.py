@@ -15,6 +15,7 @@ from .download_attachment import DownloadAttachmentTool
 from .list_folders import ListFoldersTool
 from .read_attachment import ReadAttachmentTool
 from .analyze_attachment import AnalyzeAttachmentTool
+from .todo import TodoTool
 
 ALL_TOOLS = [
     BashTool(),
@@ -33,6 +34,8 @@ ALL_TOOLS = [
     DownloadAttachmentTool(),
     ReadAttachmentTool(),
     AnalyzeAttachmentTool(),
+    # 待办工具
+    TodoTool(),
 ]
 
 

@@ -73,6 +73,23 @@ def main():
     )
     agent = Agent(llm=llm, max_context_tokens=config.max_context_tokens)
 
+    # Initialize todo scheduler
+    from .todo import TodoStore, Notifier, Scheduler
+    from .tools.todo import TodoTool
+
+    todo_store = TodoTool.get_store()
+    todo_notifier = Notifier(config)
+    todo_scheduler = Scheduler(todo_store, todo_notifier, config)
+
+    # Set scan callback — the scheduler will call this to trigger a scan
+    def _todo_scan_callback():
+        """Run a scan via TodoTool directly (not through agent loop)."""
+        tool = TodoTool()
+        tool._parent_agent = agent
+        return tool.execute(action="scan")
+
+    todo_scheduler.set_scan_callback(_todo_scan_callback)
+
     # resume saved session
     if args.resume:
         loaded = load_session(args.resume)
@@ -93,7 +110,7 @@ def main():
         return
 
     # interactive REPL
-    _repl(agent, config)
+    _repl(agent, config, todo_scheduler)
 
 
 def _run_once(agent: Agent, prompt: str):
@@ -140,8 +157,15 @@ def _cleanup():
         pass
 
 
-def _repl(agent: Agent, config: Config):
+def _repl(agent: Agent, config: Config, todo_scheduler=None):
     """Interactive read-eval-print loop."""
+    # Start todo scheduler
+    if todo_scheduler:
+        todo_scheduler.start()
+
+    # Show startup todo summary
+    _show_todo_summary(console)
+
     console.print(Panel(
         f"[bold]CoreCoder[/bold] v{__version__}\n"
         f"Model: [cyan]{config.model}[/cyan]"
@@ -242,6 +266,9 @@ def _repl(agent: Agent, config: Config):
                 for s in sessions:
                     console.print(f"  [cyan]{s['id']}[/cyan] ({s['model']}, {s['saved_at']}) {s['preview']}")
             continue
+        if user_input == "/todo" or user_input.startswith("/todo "):
+            _handle_todo_command(console, agent, user_input)
+            continue
 
         # call the agent — Live + Markdown rendering for LLM output
         streamed: list[str] = []
@@ -321,6 +348,8 @@ def _show_help():
         "  /diff          Show files modified this session\n"
         "  /save          Save session to disk\n"
         "  /sessions      List saved sessions\n"
+        "  /todo          Show todo task list\n"
+        "  /todo scan     Scan emails for new tasks\n"
         "  quit           Exit CoreCoder\n"
         "\n"
         "[bold]Input:[/bold]\n"
@@ -334,3 +363,68 @@ def _show_help():
 def _brief(kwargs: dict, maxlen: int = 80) -> str:
     s = ", ".join(f"{k}={repr(v)[:40]}" for k, v in kwargs.items())
     return s[:maxlen] + ("..." if len(s) > maxlen else "")
+
+
+def _show_todo_summary(console: Console):
+    """Show a brief todo summary at startup if there are pending tasks."""
+    try:
+        from .tools.todo import TodoTool
+        store = TodoTool.get_store()
+        store.check_expired()  # Update expired status
+        pending = store.list_todos(status="pending")
+        expired = store.list_todos(status="expired")
+        if pending or expired:
+            parts = []
+            if pending:
+                parts.append(f"{len(pending)} 项待办")
+            if expired:
+                parts.append(f"{len(expired)} 项已过期")
+            summary = "，".join(parts)
+            console.print(f"🔔 你有 {summary}任务。输入 [bold]/todo[/bold] 查看详情。\n")
+    except Exception:
+        pass  # Silently skip if todo is not available
+
+
+def _handle_todo_command(console: Console, agent: Agent, user_input: str):
+    """Handle /todo slash command."""
+    try:
+        from .tools.todo import TodoTool
+        from .email_display import display_tool_result
+
+        tool = TodoTool()
+        tool._parent_agent = agent
+        store = TodoTool.get_store()
+        store.check_expired()  # Update expired status
+
+        # Parse sub-command
+        parts = user_input.strip().split(maxsplit=1)
+        sub_cmd = parts[1].strip() if len(parts) > 1 else ""
+
+        if sub_cmd == "scan":
+            result = tool.execute(action="scan")
+            console.print(f"[dim]> todo(action=scan)[/dim]")
+            display_tool_result(console, "todo", {"action": "scan"}, result) or console.print(result)
+        elif sub_cmd in ("all", "completed", "expired"):
+            result = tool.execute(action="list", status=sub_cmd)
+            console.print(f"[dim]> todo(action=list, status={sub_cmd})[/dim]")
+            display_tool_result(console, "todo", {"action": "list", "status": sub_cmd}, result) or console.print(result)
+        elif sub_cmd:
+            # Try to match as a todo_id for complete/cancel
+            if sub_cmd.startswith("complete "):
+                todo_id = sub_cmd[9:].strip()
+                result = tool.execute(action="complete", todo_id=todo_id)
+                console.print(result)
+            elif sub_cmd.startswith("cancel "):
+                todo_id = sub_cmd[7:].strip()
+                result = tool.execute(action="cancel", todo_id=todo_id)
+                console.print(result)
+            else:
+                console.print(f"[yellow]未知的 /todo 子命令: {sub_cmd}[/yellow]")
+                console.print("可用命令: /todo, /todo scan, /todo all, /todo completed, /todo expired, /todo complete <id>, /todo cancel <id>")
+        else:
+            # Default: list pending
+            result = tool.execute(action="list", status="pending")
+            console.print(f"[dim]> todo(action=list, status=pending)[/dim]")
+            display_tool_result(console, "todo", {"action": "list", "status": "pending"}, result) or console.print(result)
+    except Exception as e:
+        console.print(f"[red]待办命令出错: {e}[/red]")

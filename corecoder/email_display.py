@@ -462,6 +462,88 @@ def render_download_preview(console: Console, info: dict):
 #  Dispatch function — entry point called from CLI callback
 # ---------------------------------------------------------------------------
 
+def _parse_todo_list_result(result: str) -> list[dict] | None:
+    """Parse todo list output from todo tool.
+
+    Returns list of dicts with keys: id, title, priority, status, due_date, ...
+    """
+    if "待办任务列表" not in result and "没有" not in result:
+        return None
+    items = []
+    # Parse each todo item block — pattern: priority_icon [priority] title...
+    for m in re.finditer(
+        r"[🔴🟡🔵⚪]\s+\[(\w+)\]\s+(.+?)(?:\s+[❌✅].*?)?\n\s+ID[：:]\s*(\S+)"
+        r"(?:\s+截止[：:]\s*(.+?)(?:\s+⏰\s*剩余\s*(.+?))?)?(?:\n\s+来源[：:]\s*(.+?))?"
+        r"(?:\n\s+标签[：:]\s*(.+?))?(?:\n\s+描述[：:]\s*(.+?))?",
+        result, re.MULTILINE,
+    ):
+        item = {
+            "priority": m.group(1),
+            "title": m.group(2).strip(),
+            "id": m.group(3),
+            "due_date": (m.group(4) or "").strip(),
+            "remaining": (m.group(5) or "").strip(),
+            "source": (m.group(6) or "").strip(),
+            "tags": (m.group(7) or "").strip(),
+            "description": (m.group(8) or "").strip(),
+        }
+        # Detect expired
+        if "❌" in result[result.find(m.group(2)):result.find(m.group(2))+100]:
+            exp_m = re.search(r"❌\s*(已过期\s*\S*)", result[result.find(m.group(2)):result.find(m.group(2))+100])
+            item["expired"] = exp_m.group(1) if exp_m else "已过期"
+        else:
+            item["expired"] = ""
+        items.append(item)
+    return items if items else None
+
+
+def render_todo_list(console: Console, items: list[dict]):
+    """Render todo list as a rich table."""
+    table = Table(
+        box=box.ROUNDED,
+        show_header=True,
+        header_style="bold cyan",
+        pad_edge=False,
+        title="📋 待办任务",
+        title_style="bold",
+    )
+    table.add_column("优先级", width=6, justify="center")
+    table.add_column("任务", style="cyan", min_width=15, max_width=40, no_wrap=True)
+    table.add_column("截止时间", style="dim", min_width=10, max_width=20)
+    table.add_column("状态", min_width=8, max_width=16)
+    table.add_column("来源", style="dim", min_width=8, max_width=25, no_wrap=True)
+
+    for item in items:
+        priority = item.get("priority", "medium")
+        priority_icon = {"high": "🔴", "medium": "🟡", "low": "🔵"}.get(priority, "⚪")
+        title = item.get("title", "")
+        due_date = item.get("due_date", "")
+        expired = item.get("expired", "")
+        remaining = item.get("remaining", "")
+        source = item.get("source", "")
+
+        # Format due date for display
+        due_display = ""
+        if due_date:
+            try:
+                dt = datetime.fromisoformat(due_date)
+                due_display = dt.strftime("%m-%d %H:%M")
+            except (ValueError, TypeError):
+                due_display = due_date[:12]
+
+        # Status display
+        if expired:
+            status_display = f"[red]{expired}[/red]"
+        elif remaining:
+            status_display = f"[green]⏰ {remaining}[/green]"
+        else:
+            status_display = "[dim]待办[/dim]"
+
+        table.add_row(priority_icon, title, due_display, status_display, source)
+
+    console.print(table)
+
+
 def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: str) -> bool:
     """Dispatch tool result to the appropriate renderer.
 
@@ -472,6 +554,15 @@ def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: 
         True if the result was successfully parsed and rendered, False otherwise.
     """
     try:
+        if tool_name == "todo":
+            items = _parse_todo_list_result(result)
+            if items:
+                render_todo_list(console, items)
+                return True
+            # For non-list results (add/complete/cancel/scan), just return False
+            # and let the plain text be shown via Markdown
+            return False
+
         if tool_name in ("read_inbox", "search_email"):
             emails = _parse_email_list_result(result)
             if not emails:

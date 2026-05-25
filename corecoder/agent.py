@@ -15,6 +15,7 @@ from .tools import ALL_TOOLS, get_tool
 from .tools.base import Tool
 from .tools.agent import AgentTool
 from .tools.analyze_attachment import AnalyzeAttachmentTool
+from .tools.todo import TodoTool
 from .prompt import system_prompt
 from .context import ContextManager
 
@@ -37,7 +38,7 @@ class Agent:
 
         # wire up sub-agent capability
         for t in self.tools:
-            if isinstance(t, (AgentTool, AnalyzeAttachmentTool)):
+            if isinstance(t, (AgentTool, AnalyzeAttachmentTool, TodoTool)):
                 t._parent_agent = self
 
     def _full_messages(self) -> list[dict]:
