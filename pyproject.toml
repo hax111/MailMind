@@ -45,6 +45,7 @@ packages = ["corecoder"]
 
 [project.optional-dependencies]
 litellm = ["litellm>=1.60.0,<2.0.0"]
+winotify = ["winotify>=1.1"]  # Windows 桌面通知（可选）
 dev = ["pytest>=7.0"]
 
 [project.scripts]
