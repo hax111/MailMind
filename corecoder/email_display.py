@@ -5,7 +5,7 @@ in the terminal. The LLM still receives plain text results for reasoning;
 this is a purely visual enhancement layer.
 
 Architecture:
-    Tool executes → plain text result → on_tool_result callback
+    Tool executes → plain text result → on_tool_complete callback
                                               ↓
                                    display_tool_result() dispatches
                                               ↓
@@ -13,6 +13,7 @@ Architecture:
 """
 
 import re
+from datetime import datetime
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
@@ -217,31 +218,91 @@ def _extract_summary_line(result: str) -> str | None:
     return None
 
 
+def _extract_summary_stats(summary: str | None) -> tuple[str, str]:
+    """Extract total count and shown count from summary line.
+
+    Returns (total, shown) e.g. ('2415', '10').
+    """
+    if not summary:
+        return ("", "")
+    m_total = re.search(r"共找到\s*(\d+)", summary)
+    m_shown = re.search(r"(?:显示最新|显示前)\s*(\d+)", summary)
+    total = m_total.group(1) if m_total else ""
+    shown = m_shown.group(1) if m_shown else ""
+    return (total, shown)
+
+
+def _format_date_short(date_str: str) -> str:
+    """Format email date to short form: 'MM-dd HH:mm'.
+
+    Handles common IMAP date formats like:
+    - 'Sun, 24 May 2025 16:05:23 +0800'
+    - '2025-05-24 16:05:23'
+    - Falls back to truncated original string.
+    """
+    if not date_str:
+        return ""
+
+    # Try RFC 2822 format: "Sun, 24 May 2025 16:05:23 +0800"
+    for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%d %b %Y %H:%M:%S %z"):
+        try:
+            dt = datetime.strptime(date_str.strip(), fmt)
+            return dt.strftime("%m-%d %H:%M")
+        except (ValueError, TypeError):
+            continue
+
+    # Try ISO-like format: "2025-05-24 16:05:23"
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            dt = datetime.strptime(date_str.strip(), fmt)
+            return dt.strftime("%m-%d %H:%M")
+        except (ValueError, TypeError):
+            continue
+
+    # Fallback: truncate to first 12 chars
+    return date_str[:12]
+
+
 def render_email_list(console: Console, emails: list[dict], summary: str | None = None):
-    """Render email list as a rich table."""
+    """Render email list as a compact dimmed table (reference data layer).
+
+    The table uses dimmed styling to indicate it's background data,
+    while the LLM's summary (rendered as Markdown) is the foreground highlight.
+    """
+    total, shown = _extract_summary_stats(summary)
+
+    # Build table title with stats
+    if total and shown:
+        title = f"📧 共 {total} 封 · 最新 {shown} 封"
+    elif total:
+        title = f"📧 共 {total} 封"
+    else:
+        title = "📧 邮件列表"
+
     table = Table(
-        box=box.ROUNDED,
+        box=box.SIMPLE,
         show_header=True,
-        header_style="bold cyan",
-        title=None,
+        header_style="bold dim",
+        title=title,
+        title_style="dim",
+        border_style="dim",
         pad_edge=False,
+        padding=(0, 1),
     )
-    table.add_column("#", style="dim", width=4, justify="right")
-    table.add_column("主题", style="cyan", min_width=20, max_width=50)
-    table.add_column("发件人", style="green", min_width=10, max_width=25)
-    table.add_column("日期", style="dim", min_width=10, max_width=20)
-    table.add_column("📎", width=3, justify="center")
+    table.add_column("#", style="dim", width=3, justify="right")
+    table.add_column("主题", style="dim cyan", min_width=15, max_width=45, no_wrap=True)
+    table.add_column("发件人", style="dim green", min_width=8, max_width=20, no_wrap=True)
+    table.add_column("日期", style="dim", width=12, no_wrap=True)
+    table.add_column("📎", width=2, justify="center")
 
     for i, email in enumerate(emails, 1):
         subject = email.get("subject", "")
         from_name = email.get("from_name", "")
-        date = email.get("date", "")
+        date = _format_date_short(email.get("date", ""))
         has_attach = "📎" if email.get("attachments") else ""
         table.add_row(str(i), subject, from_name, date, has_attach)
 
     console.print(table)
-    if summary:
-        console.print(f"[dim]{summary}[/dim]")
 
 
 def render_email_detail(console: Console, email: dict):
@@ -401,44 +462,53 @@ def render_download_preview(console: Console, info: dict):
 #  Dispatch function — entry point called from CLI callback
 # ---------------------------------------------------------------------------
 
-def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: str):
+def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: str) -> bool:
     """Dispatch tool result to the appropriate renderer.
 
-    This is the main entry point called by the on_tool_result callback.
+    This is the main entry point called by the on_tool_complete callback.
     It detects the tool type, parses the result, and renders it.
-    If parsing fails or the tool is not an email tool, it silently returns.
+
+    Returns:
+        True if the result was successfully parsed and rendered, False otherwise.
     """
     try:
         if tool_name in ("read_inbox", "search_email"):
             emails = _parse_email_list_result(result)
             if not emails:
-                return
+                return False
             if len(emails) == 1:
                 render_email_detail(console, emails[0])
             else:
                 summary = _extract_summary_line(result)
                 render_email_list(console, emails, summary)
+            return True
 
         elif tool_name == "list_folders":
             folders = _parse_folder_list_result(result)
             if folders:
                 render_folder_list(console, folders)
+                return True
 
         elif tool_name == "send_email":
             info = _parse_send_preview_result(result)
             if info:
                 render_send_preview(console, info)
+                return True
 
         elif tool_name == "reply_email":
             info = _parse_reply_preview_result(result)
             if info:
                 render_reply_preview(console, info)
+                return True
 
         elif tool_name == "download_attachment":
             info = _parse_download_preview_result(result)
             if info:
                 render_download_preview(console, info)
+                return True
 
     except Exception:
         # Silently fail — rendering is a best-effort visual enhancement
         pass
+
+    return False

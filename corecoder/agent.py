@@ -46,8 +46,14 @@ class Agent:
     def _tool_schemas(self) -> list[dict]:
         return [t.schema() for t in self.tools]
 
-    def chat(self, user_input: str, on_token=None, on_tool=None, on_tool_result=None) -> str:
-        """Process one user message. May involve multiple LLM/tool rounds."""
+    def chat(self, user_input: str, on_token=None, on_tool_complete=None) -> str:
+        """Process one user message. May involve multiple LLM/tool rounds.
+
+        Args:
+            on_token: Called for each streamed text token from the LLM.
+            on_tool_complete: Called after a tool finishes execution, with
+                (name, arguments, result). Replaces the old on_tool + on_tool_result.
+        """
         self.messages.append({"role": "user", "content": user_input})
         self.context.maybe_compress(self.messages, self.llm)
 
@@ -69,11 +75,9 @@ class Agent:
 
             if len(resp.tool_calls) == 1:
                 tc = resp.tool_calls[0]
-                if on_tool:
-                    on_tool(tc.name, tc.arguments)
                 result = self._exec_tool(tc)
-                if on_tool_result:
-                    on_tool_result(tc.name, tc.arguments, result)
+                if on_tool_complete:
+                    on_tool_complete(tc.name, tc.arguments, result)
                 self.messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
@@ -81,7 +85,7 @@ class Agent:
                 })
             else:
                 # parallel execution for multiple tool calls
-                results = self._exec_tools_parallel(resp.tool_calls, on_tool, on_tool_result)
+                results = self._exec_tools_parallel(resp.tool_calls, on_tool_complete)
                 for tc, result in zip(resp.tool_calls, results):
                     self.messages.append({
                         "role": "tool",
@@ -94,7 +98,7 @@ class Agent:
 
         return "(reached maximum tool-call rounds)"
 
-    def _exec_tool(self, tc, on_tool_result=None) -> str:
+    def _exec_tool(self, tc) -> str:
         """Execute a single tool call, returning the result string."""
         tool = get_tool(tc.name)
         if tool is None:
@@ -106,24 +110,23 @@ class Agent:
                 result = f"Error: bad arguments for {tc.name}: {e}"
             except Exception as e:
                 result = f"Error executing {tc.name}: {e}"
-
-        if on_tool_result:
-            on_tool_result(tc.name, tc.arguments, result)
         return result
 
-    def _exec_tools_parallel(self, tool_calls, on_tool=None, on_tool_result=None) -> list[str]:
+    def _exec_tools_parallel(self, tool_calls, on_tool_complete=None) -> list[str]:
         """Run multiple tool calls concurrently using threads.
 
         This is inspired by Claude Code's StreamingToolExecutor which starts
         executing tools while the model is still generating.  We simplify to:
         when the model returns N tool calls at once, run them in parallel.
         """
-        for tc in tool_calls:
-            if on_tool:
-                on_tool(tc.name, tc.arguments)
+        def _run_one(tc):
+            result = self._exec_tool(tc)
+            if on_tool_complete:
+                on_tool_complete(tc.name, tc.arguments, result)
+            return result
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = [pool.submit(self._exec_tool, tc, on_tool_result) for tc in tool_calls]
+            futures = [pool.submit(_run_one, tc) for tc in tool_calls]
             return [f.result() for f in futures]
 
     def reset(self):

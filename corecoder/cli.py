@@ -6,6 +6,7 @@ import argparse
 
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.live import Live
 from rich.panel import Panel
 from prompt_toolkit import prompt as pt_prompt
 from prompt_toolkit.history import FileHistory
@@ -97,18 +98,36 @@ def main():
 
 def _run_once(agent: Agent, prompt: str):
     """Non-interactive: run one prompt and exit."""
+    streamed: list[str] = []
+    live = None
+
     def on_token(tok):
-        print(tok, end="", flush=True)
+        nonlocal live
+        streamed.append(tok)
+        if live is None:
+            live = Live(Markdown(""), console=console, refresh_per_second=8, vertical_overflow="visible")
+            live.start()
+        live.update(Markdown("".join(streamed)))
 
-    def on_tool(name, kwargs):
-        console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
-
-    def on_tool_result(name, kwargs, result):
+    def on_tool_complete(name, kwargs, result):
+        nonlocal live
+        if live is not None:
+            live.stop()
+            live = None
+            console.print()
+        console.print(f"[dim]> {name}({_brief(kwargs)})[/dim]")
         from .email_display import display_tool_result
         display_tool_result(console, name, kwargs, result)
+        streamed.clear()
 
-    agent.chat(prompt, on_token=on_token, on_tool=on_tool, on_tool_result=on_tool_result)
-    print()
+    try:
+        agent.chat(prompt, on_token=on_token, on_tool_complete=on_tool_complete)
+    finally:
+        if live is not None:
+            live.stop()
+
+    if streamed:
+        console.print()
     _cleanup()
 
 
@@ -224,30 +243,69 @@ def _repl(agent: Agent, config: Config):
                     console.print(f"  [cyan]{s['id']}[/cyan] ({s['model']}, {s['saved_at']}) {s['preview']}")
             continue
 
-        # call the agent
+        # call the agent — Live + Markdown rendering for LLM output
         streamed: list[str] = []
+        rendered_tools: set[str] = set()
+        live = None
 
         def on_token(tok):
+            nonlocal live
             streamed.append(tok)
-            print(tok, end="", flush=True)
+            if live is None:
+                live = Live(
+                    Markdown(""),
+                    console=console,
+                    refresh_per_second=8,
+                    vertical_overflow="visible",
+                )
+                live.start()
+            live.update(Markdown("".join(streamed)))
 
-        def on_tool(name, kwargs):
-            console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
-
-        def on_tool_result(name, kwargs, result):
+        def on_tool_complete(name, kwargs, result):
+            nonlocal live
+            # Stop Live if active (tool execution interrupts text streaming)
+            if live is not None:
+                live.stop()
+                live = None
+                console.print()
+            # Show compact tool call + result
+            console.print(f"[dim]> {name}({_brief(kwargs)})[/dim]")
             from .email_display import display_tool_result
-            display_tool_result(console, name, kwargs, result)
+            rendered = display_tool_result(console, name, kwargs, result)
+            if rendered:
+                rendered_tools.add(name)
+            # Clear streamed text — next LLM response starts fresh
+            streamed.clear()
 
         try:
-            response = agent.chat(user_input, on_token=on_token, on_tool=on_tool, on_tool_result=on_tool_result)
+            response = agent.chat(user_input, on_token=on_token, on_tool_complete=on_tool_complete)
+
+            # Stop Live if still active (final text response was streamed)
+            if live is not None:
+                live.stop()
+                live = None
+
             if streamed:
-                print()  # newline after streamed tokens
-            else:
-                # response wasn't streamed (came after tool calls)
+                # Tokens were rendered via Live, just add trailing newline
+                console.print()
+            elif response:
+                # No streaming (rare: tool-only round with no final text),
+                # render the response as Markdown
                 console.print(Markdown(response))
+
+            # Dim hint if tools were rendered as reference data
+            if rendered_tools:
+                console.print("[dim]📊 完整数据见上方表格[/dim]\n")
+
         except KeyboardInterrupt:
+            if live is not None:
+                live.stop()
+                live = None
             console.print("\n[yellow]Interrupted.[/yellow]")
         except Exception as e:
+            if live is not None:
+                live.stop()
+                live = None
             console.print(f"\n[red]Error: {e}[/red]")
 
 
