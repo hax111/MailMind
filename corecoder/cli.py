@@ -103,7 +103,11 @@ def _run_once(agent: Agent, prompt: str):
     def on_tool(name, kwargs):
         console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
 
-    agent.chat(prompt, on_token=on_token, on_tool=on_tool)
+    def on_tool_result(name, kwargs, result):
+        from .email_display import display_tool_result
+        display_tool_result(console, name, kwargs, result)
+
+    agent.chat(prompt, on_token=on_token, on_tool=on_tool, on_tool_result=on_tool_result)
     print()
     _cleanup()
 
@@ -230,8 +234,12 @@ def _repl(agent: Agent, config: Config):
         def on_tool(name, kwargs):
             console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
 
+        def on_tool_result(name, kwargs, result):
+            from .email_display import display_tool_result
+            display_tool_result(console, name, kwargs, result)
+
         try:
-            response = agent.chat(user_input, on_token=on_token, on_tool=on_tool)
+            response = agent.chat(user_input, on_token=on_token, on_tool=on_tool, on_tool_result=on_tool_result)
             if streamed:
                 print()  # newline after streamed tokens
             else:

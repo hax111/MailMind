@@ -1,0 +1,444 @@
+"""Email display module — Rich terminal rendering for email data.
+
+This module intercepts tool results and renders them with rich formatting
+in the terminal. The LLM still receives plain text results for reasoning;
+this is a purely visual enhancement layer.
+
+Architecture:
+    Tool executes → plain text result → on_tool_result callback
+                                              ↓
+                                   display_tool_result() dispatches
+                                              ↓
+                               parse_*() → render_*() → console.print()
+"""
+
+import re
+from rich.console import Console
+from rich.table import Table
+from rich.panel import Panel
+from rich.text import Text
+from rich import box
+
+
+# ---------------------------------------------------------------------------
+#  Parsing helpers — extract structured data from tool plain-text output
+# ---------------------------------------------------------------------------
+
+def _parse_email_list_result(result: str) -> list[dict]:
+    """Parse email list output from read_inbox / search_email.
+
+    Returns list of dicts with keys:
+        subject, from_name, from_addr, date, uid, body, attachments
+    """
+    emails = []
+    blocks = re.split(r"---\s*邮件\s*---", result)
+    for block in blocks:
+        if not block.strip():
+            continue
+        email = {}
+        # Subject
+        m = re.search(r"主题[：:]\s*(.+)", block)
+        if m:
+            email["subject"] = m.group(1).strip()
+        # From
+        m = re.search(r"发件人[：:]\s*(.+?)\s*<(.+?)>", block)
+        if m:
+            email["from_name"] = m.group(1).strip()
+            email["from_addr"] = m.group(2).strip()
+        else:
+            m = re.search(r"发件人[：:]\s*(.+)", block)
+            if m:
+                email["from_name"] = m.group(1).strip()
+                email["from_addr"] = ""
+        # Date
+        m = re.search(r"日期[：:]\s*(.+)", block)
+        if m:
+            email["date"] = m.group(1).strip()
+        # UID
+        m = re.search(r"UID[：:]\s*(.+)", block)
+        if m:
+            email["uid"] = m.group(1).strip()
+        # Body
+        m = re.search(r"正文[：:]\s*(.+?)(?:\n附件|$)", block, re.DOTALL)
+        if m:
+            email["body"] = m.group(1).strip()
+        else:
+            m = re.search(r"正文[：:]\s*(.+)", block, re.DOTALL)
+            if m:
+                email["body"] = m.group(1).strip()
+        # Attachments
+        m = re.search(r"附件[：:]\s*(.+)", block)
+        if m:
+            email["attachments"] = m.group(1).strip()
+        else:
+            email["attachments"] = ""
+        if email:
+            emails.append(email)
+    return emails
+
+
+def _parse_folder_list_result(result: str) -> list[dict]:
+    """Parse folder list output from list_folders.
+
+    Returns list of dicts with keys: name, alias, attrs
+    """
+    folders = []
+    for m in re.finditer(r"\d+\.\s+(.+?)(?:（(.+?)）)?(?:\s*\[(.+?)\])?$", result, re.MULTILINE):
+        name = m.group(1).strip()
+        alias = m.group(2) or ""
+        attrs = m.group(3) or ""
+        folders.append({"name": name, "alias": alias, "attrs": attrs})
+    return folders
+
+
+def _parse_send_preview_result(result: str) -> dict | None:
+    """Parse send_email preview output."""
+    if "邮件预览" not in result and "尚未发送" not in result:
+        return None
+    info = {}
+    m = re.search(r"收件人[：:]\s*(.+)", result)
+    if m:
+        info["to"] = m.group(1).strip()
+    m = re.search(r"发件人[：:]\s*(.+)", result)
+    if m:
+        info["from"] = m.group(1).strip()
+    m = re.search(r"抄送[：:]\s*(.+)", result)
+    if m:
+        info["cc"] = m.group(1).strip()
+    m = re.search(r"主题[：:]\s*(.+)", result)
+    if m:
+        info["subject"] = m.group(1).strip()
+    # Extract body — between the second separator line and attachments/sentinel
+    parts = re.split(r"━━+", result)
+    if len(parts) >= 3:
+        info["body"] = parts[2].strip()
+    else:
+        info["body"] = ""
+    # Attachments
+    m = re.search(r"附件（\d+个[^）]*）[：:]?\s*\n((?:\s+.*\n?)*)", result)
+    if m:
+        info["attachments"] = m.group(1).strip()
+    else:
+        info["attachments"] = ""
+    return info if info else None
+
+
+def _parse_reply_preview_result(result: str) -> dict | None:
+    """Parse reply_email preview output."""
+    if "回复邮件预览" not in result and "尚未发送" not in result:
+        return None
+    info = {}
+    m = re.search(r"回复给[：:]\s*(.+)", result)
+    if m:
+        info["reply_to"] = m.group(1).strip()
+    m = re.search(r"原始主题[：:]\s*(.+)", result)
+    if m:
+        info["original_subject"] = m.group(1).strip()
+    m = re.search(r"回复主题[：:]\s*(.+)", result)
+    if m:
+        info["reply_subject"] = m.group(1).strip()
+    # Extract reply body
+    parts = re.split(r"━━+", result)
+    if len(parts) >= 3:
+        info["body"] = parts[2].strip()
+    else:
+        info["body"] = ""
+    m = re.search(r"附件（\d+个[^）]*）[：:]?\s*\n((?:\s+.*\n?)*)", result)
+    if m:
+        info["attachments"] = m.group(1).strip()
+    else:
+        info["attachments"] = ""
+    return info if info else None
+
+
+def _parse_download_preview_result(result: str) -> dict | None:
+    """Parse download_attachment preview output."""
+    if "附件下载预览" not in result:
+        return None
+    info = {}
+    m = re.search(r"邮件主题[：:]\s*(.+)", result)
+    if m:
+        info["subject"] = m.group(1).strip()
+    # Parse each attachment block
+    attachments = []
+    att_blocks = re.split(r"📎\s*", result)
+    for block in att_blocks[1:]:  # skip first (before 📎)
+        att = {}
+        m = re.match(r"(.+)\n", block)
+        if m:
+            att["filename"] = m.group(1).strip()
+        m = re.search(r"大小[：:]\s*(.+)", block)
+        if m:
+            att["size"] = m.group(1).strip()
+        m = re.search(r"类型[：:]\s*(.+)", block)
+        if m:
+            att["content_type"] = m.group(1).strip()
+        m = re.search(r"保存至[：:]\s*(.+)", block)
+        if m:
+            att["save_path"] = m.group(1).strip()
+        # Risk findings
+        risks = []
+        for rm in re.finditer(r"[🔴🟡🔵✅⛔]\s*(.+)", block):
+            risks.append(rm.group(1).strip())
+        att["risks"] = risks
+        # Determine risk level
+        if any("危险" in r or "高危" in r or "不匹配" in r for r in risks):
+            att["risk_level"] = "high"
+        elif any("宏" in r or "压缩" in r for r in risks):
+            att["risk_level"] = "medium"
+        else:
+            att["risk_level"] = "safe"
+        if att:
+            attachments.append(att)
+    info["attachments"] = attachments
+    return info if info else None
+
+
+def _parse_email_detail_result(result: str) -> dict | None:
+    """Parse a single email detail (from read_inbox/search_email with 1 result)."""
+    emails = _parse_email_list_result(result)
+    if len(emails) == 1:
+        return emails[0]
+    return None
+
+
+# ---------------------------------------------------------------------------
+#  Rendering functions — produce rich renderables
+# ---------------------------------------------------------------------------
+
+def _extract_summary_line(result: str) -> str | None:
+    """Extract the summary header line (e.g. '共找到 42 封邮件，显示最新 10 封')."""
+    m = re.search(r"(共找到\s*\d+\s*封邮件.+)", result)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r"(搜索「.+?」共找到\s*\d+\s*封邮件.+)", result)
+    if m:
+        return m.group(1).strip()
+    return None
+
+
+def render_email_list(console: Console, emails: list[dict], summary: str | None = None):
+    """Render email list as a rich table."""
+    table = Table(
+        box=box.ROUNDED,
+        show_header=True,
+        header_style="bold cyan",
+        title=None,
+        pad_edge=False,
+    )
+    table.add_column("#", style="dim", width=4, justify="right")
+    table.add_column("主题", style="cyan", min_width=20, max_width=50)
+    table.add_column("发件人", style="green", min_width=10, max_width=25)
+    table.add_column("日期", style="dim", min_width=10, max_width=20)
+    table.add_column("📎", width=3, justify="center")
+
+    for i, email in enumerate(emails, 1):
+        subject = email.get("subject", "")
+        from_name = email.get("from_name", "")
+        date = email.get("date", "")
+        has_attach = "📎" if email.get("attachments") else ""
+        table.add_row(str(i), subject, from_name, date, has_attach)
+
+    console.print(table)
+    if summary:
+        console.print(f"[dim]{summary}[/dim]")
+
+
+def render_email_detail(console: Console, email: dict):
+    """Render a single email detail as a rich panel."""
+    subject = email.get("subject", "(无主题)")
+    from_name = email.get("from_name", "")
+    from_addr = email.get("from_addr", "")
+    date = email.get("date", "")
+    body = email.get("body", "")
+    attachments = email.get("attachments", "")
+
+    # Build content
+    lines = []
+    if from_name or from_addr:
+        lines.append(f"[green]发件人：[/green]{from_name} [dim]<{from_addr}>[/dim]")
+    if date:
+        lines.append(f"[dim]日期：{date}[/dim]")
+    if attachments:
+        lines.append(f"[yellow]附件：{attachments}[/yellow]")
+    lines.append("")  # blank line before body
+    lines.append(body)
+
+    content = "\n".join(lines)
+    panel = Panel(
+        content,
+        title=f"📧 {subject}",
+        border_style="blue",
+        padding=(1, 2),
+    )
+    console.print(panel)
+
+
+def render_folder_list(console: Console, folders: list[dict]):
+    """Render folder list as a rich table."""
+    table = Table(
+        box=box.ROUNDED,
+        show_header=True,
+        header_style="bold cyan",
+        pad_edge=False,
+    )
+    table.add_column("#", style="dim", width=4, justify="right")
+    table.add_column("文件夹", style="cyan", min_width=15)
+    table.add_column("中文名", style="green", min_width=8)
+    table.add_column("属性", style="dim", min_width=8)
+
+    for i, folder in enumerate(folders, 1):
+        name = folder.get("name", "")
+        alias = folder.get("alias", "")
+        attrs = folder.get("attrs", "")
+        table.add_row(str(i), name, alias, attrs)
+
+    console.print(table)
+
+
+def render_send_preview(console: Console, info: dict):
+    """Render send email preview as a rich panel."""
+    lines = []
+    if info.get("to"):
+        lines.append(f"[green]收件人：[/green]{info['to']}")
+    if info.get("from"):
+        lines.append(f"[dim]发件人：{info['from']}[/dim]")
+    if info.get("cc"):
+        lines.append(f"[dim]抄送：{info['cc']}[/dim]")
+    if info.get("subject"):
+        lines.append(f"[cyan]主题：[/cyan]{info['subject']}")
+    lines.append("")
+    if info.get("body"):
+        lines.append(info["body"])
+    if info.get("attachments"):
+        lines.append(f"\n[yellow]📎 附件：{info['attachments']}[/yellow]")
+
+    content = "\n".join(lines)
+    panel = Panel(
+        content,
+        title="⚠️ 发送邮件预览",
+        border_style="yellow",
+        padding=(1, 2),
+    )
+    console.print(panel)
+
+
+def render_reply_preview(console: Console, info: dict):
+    """Render reply email preview as a rich panel."""
+    lines = []
+    if info.get("reply_to"):
+        lines.append(f"[green]回复给：[/green]{info['reply_to']}")
+    if info.get("original_subject"):
+        lines.append(f"[dim]原始主题：{info['original_subject']}[/dim]")
+    if info.get("reply_subject"):
+        lines.append(f"[cyan]回复主题：[/cyan]{info['reply_subject']}")
+    lines.append("")
+    if info.get("body"):
+        lines.append(info["body"])
+    if info.get("attachments"):
+        lines.append(f"\n[yellow]📎 附件：{info['attachments']}[/yellow]")
+
+    content = "\n".join(lines)
+    panel = Panel(
+        content,
+        title="⚠️ 回复邮件预览",
+        border_style="yellow",
+        padding=(1, 2),
+    )
+    console.print(panel)
+
+
+def _risk_style(level: str) -> str:
+    """Return rich style string for a risk level."""
+    if level == "high":
+        return "red bold"
+    elif level == "medium":
+        return "yellow"
+    else:
+        return "green"
+
+
+def render_download_preview(console: Console, info: dict):
+    """Render download attachment preview as rich panels."""
+    subject = info.get("subject", "")
+    if subject:
+        console.print(f"[dim]邮件主题：{subject}[/dim]")
+
+    for att in info.get("attachments", []):
+        filename = att.get("filename", "")
+        size = att.get("size", "")
+        content_type = att.get("content_type", "")
+        save_path = att.get("save_path", "")
+        risks = att.get("risks", [])
+        risk_level = att.get("risk_level", "safe")
+
+        lines = []
+        if size:
+            lines.append(f"大小：{size}")
+        if content_type:
+            lines.append(f"类型：{content_type}")
+        if save_path:
+            lines.append(f"保存至：{save_path}")
+        if risks:
+            lines.append("")
+            lines.append("[bold]安全分析：[/bold]")
+            for risk in risks:
+                style = _risk_style(risk_level)
+                lines.append(f"  [{style}]• {risk}[/{style}]")
+
+        content = "\n".join(lines)
+        border_style = _risk_style(risk_level)
+        panel = Panel(
+            content,
+            title=f"📎 {filename}",
+            border_style=border_style,
+            padding=(1, 2),
+        )
+        console.print(panel)
+
+
+# ---------------------------------------------------------------------------
+#  Dispatch function — entry point called from CLI callback
+# ---------------------------------------------------------------------------
+
+def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: str):
+    """Dispatch tool result to the appropriate renderer.
+
+    This is the main entry point called by the on_tool_result callback.
+    It detects the tool type, parses the result, and renders it.
+    If parsing fails or the tool is not an email tool, it silently returns.
+    """
+    try:
+        if tool_name in ("read_inbox", "search_email"):
+            emails = _parse_email_list_result(result)
+            if not emails:
+                return
+            if len(emails) == 1:
+                render_email_detail(console, emails[0])
+            else:
+                summary = _extract_summary_line(result)
+                render_email_list(console, emails, summary)
+
+        elif tool_name == "list_folders":
+            folders = _parse_folder_list_result(result)
+            if folders:
+                render_folder_list(console, folders)
+
+        elif tool_name == "send_email":
+            info = _parse_send_preview_result(result)
+            if info:
+                render_send_preview(console, info)
+
+        elif tool_name == "reply_email":
+            info = _parse_reply_preview_result(result)
+            if info:
+                render_reply_preview(console, info)
+
+        elif tool_name == "download_attachment":
+            info = _parse_download_preview_result(result)
+            if info:
+                render_download_preview(console, info)
+
+    except Exception:
+        # Silently fail — rendering is a best-effort visual enhancement
+        pass
