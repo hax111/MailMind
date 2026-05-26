@@ -8,14 +8,18 @@ from .base import Tool
 from ..todo.store import TodoItem, TodoStore, ScannedUIDs, generate_todo_id
 
 
-# --- Sub-Agent prompt for task extraction ---
+# --- Pipeline prompt for task extraction + dedup ---
 
-TASK_EXTRACT_PROMPT = """你是 MailMind 的邮件待办任务提取助手。你的任务是扫描用户的邮件正文，从中识别包含时间敏感的待办事项。
+TASK_DEDUP_PROMPT = """你是 MailMind 的邮件待办任务提取与去重助手。
 
-# 工作流程
-1. 调用 read_inbox 读取邮件列表（先读取 INBOX，每次最多20封）
-2. 对每封邮件，仔细阅读正文内容，识别其中是否包含时间敏感的待办任务
-3. 对识别到的每个任务，调用 todo 工具（action=add）创建待办
+# 输入
+你会收到两部分信息：
+1. new_emails：新邮件列表（含正文）
+2. existing_tasks：当前未过期的待办任务列表
+
+# 任务
+1. 从 new_emails 中提取时间敏感的待办任务
+2. 将提取结果与 existing_tasks 进行语义去重
 
 # 提取范围
 从邮件正文中识别以下类型的待办：
@@ -27,8 +31,54 @@ TASK_EXTRACT_PROMPT = """你是 MailMind 的邮件待办任务提取助手。你
 - 作业/报告提交（含截止时间）
 - 其他任何带有明确截止时间的待办事项
 
-# 核心原则
-**宁可漏掉也不误判** — 如果不确定是否是待办任务，或无法确定具体截止时间，则不提取。
+# 去重判断规则
+判断两个任务是否为"同一件事"：
+- 核心事件相同（同一考试、同一会议、同一缴费）
+- 时间相近或可以合并（新信息更精确则更新）
+- 不同阶段的提醒邮件描述的是同一任务 → 判定为重复
+
+# 输出格式（严格 JSON）
+{
+  "actions": [
+    {
+      "type": "add",
+      "item": {
+        "title": "任务标题",
+        "description": "任务描述",
+        "due_date": "2026-05-28T18:00:00",
+        "priority": "high",
+        "tags": ["求职", "笔试"],
+        "source_email": "INBOX:12345",
+        "source_subject": "笔试通知",
+        "source_from": "hr@xx.com"
+      }
+    },
+    {
+      "type": "update",
+      "existing_id": "todo_1716624000_a3f2",
+      "reason": "同一笔试的提醒邮件，截止时间更精确",
+      "updates": {
+        "due_date": "2026-05-28T18:00:00",
+        "description": "更新后的描述",
+        "source_email": "INBOX:12346",
+        "source_subject": "笔试提醒"
+      }
+    }
+  ]
+}
+
+# 重复任务处理方式：更新模式
+当判定为重复时，将新信息合并到已有任务中：
+- due_date：取更精确/更新的值
+- description：取信息更完整的版本，或合并两者
+- priority：取更高的优先级
+- tags：取并集
+- source_email/source_subject/source_from：更新为最新来源
+
+# 提取原则
+- 宁可漏掉也不误判
+- 必须有明确截止时间才能提取
+- 不确定是否重复时，当作新任务处理（宁可重复也不漏掉）
 
 # 优先级判断
 - high: 考试、面试、紧急缴费、当日截止的任务
@@ -37,18 +87,6 @@ TASK_EXTRACT_PROMPT = """你是 MailMind 的邮件待办任务提取助手。你
 
 # 标签分类
 自动为每个任务添加标签：求职/考试/财务/会议/学业/其他
-
-# 提取要求
-- 必须有明确的截止时间才能提取
-- title 简洁明了，如"完成XX公司在线笔试"
-- description 包含邮件中的关键信息（时间、地点、链接、要求等）
-- due_date 使用 ISO 格式，如 "2026-05-28T18:00:00"
-- 记录来源邮件信息（source_email, source_subject, source_from）
-
-# 注意事项
-- 只分析邮件正文，不分析附件内容
-- 不要重复提取已有任务
-- 扫描完成后，简要报告提取了多少个任务
 """
 
 
@@ -117,6 +155,7 @@ class TodoTool(Tool):
     _store: Optional[TodoStore] = None
     _scanned_uids: Optional[ScannedUIDs] = None
     _parent_agent = None
+    _cached_list_items: list = []  # 缓存最近一次 list 的结果，供结构化渲染
 
     @classmethod
     def get_store(cls) -> TodoStore:
@@ -165,36 +204,207 @@ class TodoTool(Tool):
             return f"错误：未知操作 '{action}'，支持的操作：scan/add/list/complete/cancel/update"
 
     def _scan(self) -> str:
-        """Spawn a sub-agent to scan emails and extract tasks."""
+        """Pipeline 模式扫描邮件并提取任务（替代 Sub-Agent）。"""
         if self._parent_agent is None:
             return "错误：todo 工具未初始化（没有父 agent）"
 
-        from ..agent import Agent
-        from .read_inbox import ReadInboxTool
-        from .search_email import SearchEmailTool
+        try:
+            return self._pipeline_scan()
+        except Exception as e:
+            return f"邮件扫描出错：{type(e).__name__}: {e}"
 
-        # Create a sub-agent with isolated context
-        # The sub-agent uses a simplified todo tool that only supports 'add' action
-        sub_todo = _SubTodoAddTool()
-        sub = Agent(
-            llm=self._parent_agent.llm,
-            tools=[ReadInboxTool(), SearchEmailTool(), sub_todo],
-            max_context_tokens=self._parent_agent.context.max_tokens,
-            max_rounds=20,
-            system_prompt_override=TASK_EXTRACT_PROMPT,
-        )
-
+    def _pipeline_scan(self) -> str:
+        """Pipeline 模式：代码控流 + LLM 仅做语义理解（提取+去重）。"""
+        store = self.get_store()
         scanned_uids = self.get_scanned_uids()
         is_first_scan = scanned_uids.count == 0
         limit = 50 if is_first_scan else 20
 
-        prompt = f"请扫描用户的收件箱，提取其中的待办任务。{'这是首次扫描，请扫描最近50封邮件。' if is_first_scan else f'请扫描最近{limit}封邮件，只处理新的未扫描邮件。'}已扫描过的邮件UID数量：{scanned_uids.count}。"
+        # Step 1: 读取邮件列表
+        from .read_inbox import ReadInboxTool
+        inbox_tool = ReadInboxTool()
+        raw_result = inbox_tool.execute(folder="INBOX", limit=limit)
+        email_list = self._parse_inbox_result(raw_result)
+
+        # Step 2: 过滤已扫描 UID（第一层去重）
+        new_emails = [e for e in email_list if not scanned_uids.is_scanned(e["uid"])]
+        if not new_emails:
+            return "没有新邮件需要扫描。"
+
+        # Step 3: 读取新邮件正文
+        new_emails_with_body = []
+        for email_info in new_emails:
+            body = self._read_email_body(email_info["uid"])
+            if body:
+                new_emails_with_body.append({**email_info, "body": body})
+
+        if not new_emails_with_body:
+            return "没有可读取的新邮件正文。"
+
+        # Step 4: 批量 LLM 调用（提取 + 第二层语义去重）
+        existing_tasks = store.list_todos(status="pending")
+        unexpired_tasks = [t for t in existing_tasks if not t.is_expired()]
+        llm_result = self._call_llm_dedup(new_emails_with_body, unexpired_tasks)
+
+        # 第三层兜底：代码包含匹配
+        actions = self._apply_containment_dedup(llm_result, unexpired_tasks)
+
+        # Step 5: 写入存储
+        added, updated = 0, 0
+        for action in actions:
+            if action["type"] == "add":
+                item_data = action["item"]
+                item = TodoItem(
+                    id=generate_todo_id(),
+                    title=item_data.get("title", ""),
+                    description=item_data.get("description", ""),
+                    priority=item_data.get("priority", "medium"),
+                    due_date=item_data.get("due_date") or None,
+                    tags=item_data.get("tags", []),
+                    source_email=item_data.get("source_email") or None,
+                    source_subject=item_data.get("source_subject") or None,
+                    source_from=item_data.get("source_from") or None,
+                )
+                store.add(item)
+                added += 1
+            elif action["type"] == "update":
+                store.update(action["existing_id"], **action.get("updates", {}))
+                updated += 1
+
+        # 标记已扫描
+        scanned_uids.mark_scanned_batch([e["uid"] for e in new_emails])
+
+        return f"扫描完成：新增 {added} 项任务，更新 {updated} 项任务。"
+
+    def _call_llm_dedup(self, new_emails: list[dict], existing_tasks: list[TodoItem]) -> dict:
+        """批量 LLM 调用：提取任务并语义去重。"""
+        emails_data = [
+            {
+                "uid": e["uid"],
+                "subject": e.get("subject", ""),
+                "from": e.get("from", ""),
+                "body": e.get("body", ""),
+            }
+            for e in new_emails
+        ]
+        tasks_data = [
+            {
+                "id": t.id,
+                "title": t.title,
+                "description": t.description,
+                "due_date": t.due_date,
+                "priority": t.priority,
+                "tags": t.tags,
+            }
+            for t in existing_tasks
+        ]
+
+        user_message = f"""# 新邮件
+
+{json.dumps(emails_data, ensure_ascii=False, indent=2)}
+
+# 现有待办任务
+
+{json.dumps(tasks_data, ensure_ascii=False, indent=2)}"""
+
+        # 调用 LLM（无 tools，纯文本生成）
+        messages = [
+            {"role": "system", "content": TASK_DEDUP_PROMPT},
+            {"role": "user", "content": user_message},
+        ]
+        response = self._parent_agent.llm.chat(messages=messages)
+        return self._parse_json_response(response.content)
+
+    def _apply_containment_dedup(self, llm_result: dict, existing_tasks: list[TodoItem]) -> list:
+        """第三层兜底：代码包含匹配，防止 LLM 遗漏的语义重复。"""
+        actions = llm_result.get("actions", [])
+        final_actions = []
+        existing_titles = {t.id: t.title for t in existing_tasks}
+
+        for action in actions:
+            if action["type"] == "add":
+                new_title = action["item"].get("title", "")
+                matched_id = None
+                for tid, existing_title in existing_titles.items():
+                    if (len(new_title) >= 6 and new_title in existing_title) or \
+                       (len(existing_title) >= 6 and existing_title in new_title):
+                        matched_id = tid
+                        break
+
+                if matched_id:
+                    # LLM 遗漏的重复 → 转为更新模式
+                    final_actions.append({
+                        "type": "update",
+                        "existing_id": matched_id,
+                        "updates": action["item"],
+                    })
+                else:
+                    final_actions.append(action)
+            else:
+                final_actions.append(action)
+
+        return final_actions
+
+    def _parse_inbox_result(self, result: str) -> list[dict]:
+        """解析 read_inbox 返回的纯文本为结构化邮件列表。"""
+        import re
+        emails = []
+        blocks = re.split(r"---\s*邮件\s*---", result)
+        for block in blocks:
+            if not block.strip():
+                continue
+            email_info = {}
+            m = re.search(r"主题[：:]\s*(.+)", block)
+            if m:
+                email_info["subject"] = m.group(1).strip()
+            m = re.search(r"发件人[：:]\s*(.+)", block)
+            if m:
+                email_info["from"] = m.group(1).strip()
+            m = re.search(r"UID[：:]\s*(.+)", block)
+            if m:
+                email_info["uid"] = m.group(1).strip()
+            if email_info:
+                emails.append(email_info)
+        return emails
+
+    def _read_email_body(self, uid: str) -> str:
+        """根据 UID 读取邮件正文。"""
+        from corecoder.config import Config
+        from .email_connection import parse_email_message
+        from .email_connection_pool import ConnectionManager
+
+        config = Config.from_env()
+        if not config.email_account or not config.email_auth_code:
+            return ""
 
         try:
-            result = sub.chat(prompt)
-            return f"邮件扫描完成。\n\n{result}"
-        except Exception as e:
-            return f"邮件扫描出错：{type(e).__name__}: {e}"
+            mgr = ConnectionManager.get_instance()
+            imap = mgr.get_imap(config)
+            conn = imap.select("INBOX", readonly=True)
+            status, msg_data = conn.uid("fetch", uid.encode(), "(RFC822)")
+            if status != "OK":
+                return ""
+            import email as email_lib
+            msg = email_lib.message_from_bytes(msg_data[0][1])
+            parsed = parse_email_message(msg)
+            return parsed.get("body", "")
+        except Exception:
+            return ""
+
+    def _parse_json_response(self, response: str) -> dict:
+        """从 LLM 响应中提取 JSON（兼容 markdown 代码块包裹）。"""
+        import re
+        # 尝试提取 ```json ... ``` 块
+        m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", response, re.DOTALL)
+        if m:
+            json_str = m.group(1).strip()
+        else:
+            json_str = response.strip()
+
+        try:
+            return json.loads(json_str)
+        except json.JSONDecodeError:
+            return {"actions": []}
 
     def _add(
         self, store: TodoStore, title: str, description: str = "",
@@ -266,6 +476,9 @@ class TodoTool(Tool):
                 lines.append(f"  描述：{item.description}")
             lines.append("")
 
+        # 缓存 TodoItem 对象，供 email_display 结构化渲染
+        TodoTool._cached_list_items = items
+
         return "\n".join(lines)
 
     def _complete(self, store: TodoStore, todo_id: str) -> str:
@@ -310,79 +523,3 @@ class TodoTool(Tool):
         if item:
             return f"已更新任务：{item.title}（ID：{todo_id}）"
         return f"错误：未找到任务 {todo_id}"
-
-
-class _SubTodoAddTool(Tool):
-    """Simplified todo tool for sub-agent — only supports 'add' action.
-
-    This prevents the sub-agent from doing list/complete/cancel/scan operations
-    and keeps it focused on extracting tasks.
-    """
-    name = "todo"
-    description = (
-        "添加待办任务。从邮件中识别到带有截止日期的待办事项后，使用此工具创建任务。"
-    )
-    parameters = {
-        "type": "object",
-        "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["add"],
-                "description": "操作类型，子助手仅支持 add。",
-            },
-            "title": {
-                "type": "string",
-                "description": "任务标题，简洁明了，如「完成XX公司在线笔试」。",
-            },
-            "description": {
-                "type": "string",
-                "description": "任务描述，包含关键信息（时间、地点、链接、要求等）。",
-            },
-            "due_date": {
-                "type": "string",
-                "description": "截止时间，ISO 格式如 '2026-05-28T18:00:00'。",
-            },
-            "priority": {
-                "type": "string",
-                "enum": ["high", "medium", "low"],
-                "description": "优先级。",
-            },
-            "tags": {
-                "type": "string",
-                "description": "标签，逗号分隔，如「求职,笔试」。",
-            },
-            "source_email": {
-                "type": "string",
-                "description": "来源邮件标识，如 'INBOX:12345'。",
-            },
-            "source_subject": {
-                "type": "string",
-                "description": "来源邮件主题。",
-            },
-            "source_from": {
-                "type": "string",
-                "description": "来源邮件发件人。",
-            },
-        },
-        "required": ["action", "title"],
-    }
-
-    def execute(
-        self,
-        action: str = "add",
-        title: str = "",
-        description: str = "",
-        due_date: str = "",
-        priority: str = "medium",
-        tags: str = "",
-        source_email: str = "",
-        source_subject: str = "",
-        source_from: str = "",
-    ) -> str:
-        # Delegate to the main TodoTool's add logic
-        store = TodoTool.get_store()
-        tool = TodoTool()
-        return tool._add(
-            store, title, description, due_date, priority, tags,
-            source_email, source_subject, source_from,
-        )

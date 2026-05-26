@@ -498,7 +498,7 @@ def _parse_todo_list_result(result: str) -> list[dict] | None:
 
 
 def render_todo_list(console: Console, items: list[dict]):
-    """Render todo list as a rich table."""
+    """Render todo list as a rich table (from parsed plain-text dicts)."""
     table = Table(
         box=box.ROUNDED,
         show_header=True,
@@ -544,6 +544,66 @@ def render_todo_list(console: Console, items: list[dict]):
     console.print(table)
 
 
+def render_todo_list_from_items(console: Console, items: list):
+    """直接从 TodoItem 对象渲染待办列表，实时计算剩余时间。
+
+    与 render_todo_list 不同，本函数接收 TodoItem 对象而非解析后的 dict，
+    因此：
+    - 截止日期不会被正则截断
+    - remaining_duration() 实时计算，每次渲染都是最新值
+    """
+    from corecoder.todo.store import TodoItem
+
+    table = Table(
+        box=box.ROUNDED,
+        show_header=True,
+        header_style="bold cyan",
+        pad_edge=False,
+        title="📋 待办任务",
+        title_style="bold",
+    )
+    table.add_column("优先级", width=6, justify="center")
+    table.add_column("任务", style="cyan", min_width=15, max_width=40, no_wrap=True)
+    table.add_column("截止时间", style="dim", min_width=10, max_width=20)
+    table.add_column("状态", min_width=8, max_width=16)
+    table.add_column("来源", style="dim", min_width=8, max_width=25, no_wrap=True)
+
+    for item in items:
+        if not isinstance(item, TodoItem):
+            continue
+
+        # 优先级图标
+        priority_icon = {"high": "🔴", "medium": "🟡", "low": "🔵"}.get(item.priority, "⚪")
+
+        # 截止时间格式化（直接访问字段，不会被截断）
+        due_display = ""
+        if item.due_date:
+            try:
+                dt = datetime.fromisoformat(item.due_date)
+                due_display = dt.strftime("%m-%d %H:%M")
+            except (ValueError, TypeError):
+                due_display = item.due_date[:16]
+
+        # 状态：实时计算剩余时间 / 已过期
+        if item.is_expired():
+            status_display = f"[red]❌ {item.expired_duration()}[/red]"
+        elif item.due_date:
+            remaining = item.remaining_duration()
+            if remaining:
+                status_display = f"[green]⏰ 剩余 {remaining}[/green]"
+            else:
+                status_display = "[dim]待办[/dim]"
+        else:
+            status_display = "[dim]待办[/dim]"
+
+        # 来源
+        source = item.source_subject or item.source_email or ""
+
+        table.add_row(priority_icon, item.title, due_display, status_display, source)
+
+    console.print(table)
+
+
 def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: str) -> bool:
     """Dispatch tool result to the appropriate renderer.
 
@@ -555,6 +615,13 @@ def display_tool_result(console: Console, tool_name: str, kwargs: dict, result: 
     """
     try:
         if tool_name == "todo":
+            # 优先使用结构化缓存渲染（避免正则截断 + 实时剩余时间）
+            from corecoder.tools.todo import TodoTool
+            cached = TodoTool._cached_list_items
+            if cached:
+                render_todo_list_from_items(console, cached)
+                return True
+            # 回退：正则解析纯文本
             items = _parse_todo_list_result(result)
             if items:
                 render_todo_list(console, items)
