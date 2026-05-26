@@ -27,6 +27,7 @@ class TodoItem:
     source_email: Optional[str] = None      # e.g. "INBOX:12345"
     source_subject: Optional[str] = None
     source_from: Optional[str] = None
+    email_date: Optional[str] = None        # 邮件发送日期(ISO)，LLM 推算 due_date 的基准
     tags: list[str] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""

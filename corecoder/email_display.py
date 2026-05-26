@@ -590,7 +590,25 @@ def render_todo_list_from_items(console: Console, items: list):
         elif item.due_date:
             remaining = item.remaining_duration()
             if remaining:
-                status_display = f"[green]⏰ 剩余 {remaining}[/green]"
+                # 如果有 email_date，额外显示邮件原始剩余时间
+                original_hint = ""
+                if item.email_date:
+                    try:
+                        email_dt = datetime.fromisoformat(item.email_date)
+                        due_dt = datetime.fromisoformat(item.due_date)
+                        orig_delta = due_dt - email_dt
+                        orig_days = orig_delta.days
+                        orig_hours = orig_delta.seconds // 3600
+                        parts = []
+                        if orig_days > 0:
+                            parts.append(f"{orig_days}天")
+                        if orig_hours > 0:
+                            parts.append(f"{orig_hours}小时")
+                        if parts:
+                            original_hint = f"（邮件称{''.join(parts)}）"
+                    except (ValueError, TypeError):
+                        pass
+                status_display = f"[green]⏰ 剩余 {remaining}{original_hint}[/green]"
             else:
                 status_display = "[dim]待办[/dim]"
         else:

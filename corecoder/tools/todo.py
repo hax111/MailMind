@@ -14,12 +14,19 @@ TASK_DEDUP_PROMPT = """你是 MailMind 的邮件待办任务提取与去重助�
 
 # 输入
 你会收到两部分信息：
-1. new_emails：新邮件列表（含正文）
+1. new_emails：新邮件列表（含正文和发送日期）
 2. existing_tasks：当前未过期的待办任务列表
 
 # 任务
 1. 从 new_emails 中提取时间敏感的待办任务
 2. 将提取结果与 existing_tasks 进行语义去重
+
+# 截止时间推算规则（重要！）
+推算 due_date 时，**必须以邮件的 date 字段（发送日期）为基准**，而不是当前日期。
+例如：邮件发送日期是 5月20日，邮件中说"3天后截止"，则 due_date 应为 5月23日，而非从今天推算。
+- 如果邮件中有明确的绝对日期/时间，直接使用该日期
+- 如果邮件中是相对时间（如"3天后"、"本周五"），从邮件的 date 字段推算
+- 每封邮件的 date 可能不同，请分别根据各自的 date 推算
 
 # 提取范围
 从邮件正文中识别以下类型的待办：
@@ -46,6 +53,7 @@ TASK_DEDUP_PROMPT = """你是 MailMind 的邮件待办任务提取与去重助�
         "title": "任务标题",
         "description": "任务描述",
         "due_date": "2026-05-28T18:00:00",
+        "email_date": "2026-05-20T10:00:00",
         "priority": "high",
         "tags": ["求职", "笔试"],
         "source_email": "INBOX:12345",
@@ -234,9 +242,13 @@ class TodoTool(Tool):
         # Step 3: 读取新邮件正文
         new_emails_with_body = []
         for email_info in new_emails:
-            body = self._read_email_body(email_info["uid"])
-            if body:
-                new_emails_with_body.append({**email_info, "body": body})
+            email_data = self._read_email_body(email_info["uid"])
+            if email_data and email_data.get("body"):
+                new_emails_with_body.append({
+                    **email_info,
+                    "body": email_data["body"],
+                    "date": email_data.get("date") or email_info.get("date", ""),
+                })
 
         if not new_emails_with_body:
             return "没有可读取的新邮件正文。"
@@ -260,6 +272,7 @@ class TodoTool(Tool):
                     description=item_data.get("description", ""),
                     priority=item_data.get("priority", "medium"),
                     due_date=item_data.get("due_date") or None,
+                    email_date=self._parse_email_date_to_iso(item_data.get("email_date", "")),
                     tags=item_data.get("tags", []),
                     source_email=item_data.get("source_email") or None,
                     source_subject=item_data.get("source_subject") or None,
@@ -268,7 +281,11 @@ class TodoTool(Tool):
                 store.add(item)
                 added += 1
             elif action["type"] == "update":
-                store.update(action["existing_id"], **action.get("updates", {}))
+                updates = action.get("updates", {})
+                # 对 email_date 做 ISO 格式化
+                if "email_date" in updates and updates["email_date"]:
+                    updates["email_date"] = self._parse_email_date_to_iso(updates["email_date"])
+                store.update(action["existing_id"], **updates)
                 updated += 1
 
         # 标记已扫描
@@ -283,6 +300,7 @@ class TodoTool(Tool):
                 "uid": e["uid"],
                 "subject": e.get("subject", ""),
                 "from": e.get("from", ""),
+                "date": e.get("date", ""),   # 邮件发送日期，推算截止时间的基准
                 "body": e.get("body", ""),
             }
             for e in new_emails
@@ -360,6 +378,9 @@ class TodoTool(Tool):
             m = re.search(r"发件人[：:]\s*(.+)", block)
             if m:
                 email_info["from"] = m.group(1).strip()
+            m = re.search(r"日期[：:]\s*(.+)", block)
+            if m:
+                email_info["date"] = m.group(1).strip()
             m = re.search(r"UID[：:]\s*(.+)", block)
             if m:
                 email_info["uid"] = m.group(1).strip()
@@ -367,15 +388,19 @@ class TodoTool(Tool):
                 emails.append(email_info)
         return emails
 
-    def _read_email_body(self, uid: str) -> str:
-        """根据 UID 读取邮件正文。"""
+    def _read_email_body(self, uid: str) -> dict:
+        """根据 UID 读取邮件正文和发送日期。
+
+        Returns:
+            dict with keys 'body' and 'date', or empty dict on failure.
+        """
         from corecoder.config import Config
         from .email_connection import parse_email_message
         from .email_connection_pool import ConnectionManager
 
         config = Config.from_env()
         if not config.email_account or not config.email_auth_code:
-            return ""
+            return {}
 
         try:
             mgr = ConnectionManager.get_instance()
@@ -383,13 +408,16 @@ class TodoTool(Tool):
             conn = imap.select("INBOX", readonly=True)
             status, msg_data = conn.uid("fetch", uid.encode(), "(RFC822)")
             if status != "OK":
-                return ""
+                return {}
             import email as email_lib
             msg = email_lib.message_from_bytes(msg_data[0][1])
             parsed = parse_email_message(msg)
-            return parsed.get("body", "")
+            return {
+                "body": parsed.get("body", ""),
+                "date": parsed.get("date", ""),
+            }
         except Exception:
-            return ""
+            return {}
 
     def _parse_json_response(self, response: str) -> dict:
         """从 LLM 响应中提取 JSON（兼容 markdown 代码块包裹）。"""
@@ -405,6 +433,37 @@ class TodoTool(Tool):
             return json.loads(json_str)
         except json.JSONDecodeError:
             return {"actions": []}
+
+    @staticmethod
+    def _parse_email_date_to_iso(date_str: str) -> Optional[str]:
+        """将邮件日期字符串转换为 ISO 格式。
+
+        支持的格式：
+        - RFC 2822: "Sun, 24 May 2025 16:05:23 +0800"
+        - ISO: "2026-05-20T10:00:00"
+        - 简单: "2026-05-20 10:00:00"
+
+        Returns:
+            ISO 格式字符串，或 None（解析失败时）。
+        """
+        if not date_str:
+            return None
+        date_str = date_str.strip()
+        # 尝试 RFC 2822 格式
+        for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%d %b %Y %H:%M:%S %z"):
+            try:
+                dt = datetime.strptime(date_str, fmt)
+                return dt.isoformat()
+            except (ValueError, TypeError):
+                continue
+        # 尝试 ISO / 简单格式
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                dt = datetime.strptime(date_str, fmt)
+                return dt.isoformat()
+            except (ValueError, TypeError):
+                continue
+        return None
 
     def _add(
         self, store: TodoStore, title: str, description: str = "",
