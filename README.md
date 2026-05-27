@@ -1,206 +1,285 @@
-# CoreCoder
+# MailMind — AI 邮件智能助手
 
-> Formerly **NanoCoder** — renamed to avoid confusion with [Nano-Collective/nanocoder](https://github.com/Nano-Collective/nanocoder). All links from the old repo redirect here automatically.
-
-
-[![PyPI](https://img.shields.io/pypi/v/corecoder)](https://pypi.org/project/corecoder/)
-[![Python](https://img.shields.io/badge/python-3.10+-blue)](https://python.org)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://github.com/he-yufeng/CoreCoder/actions/workflows/ci.yml/badge.svg)](https://github.com/he-yufeng/CoreCoder/actions)
-
-[中文](README_CN.md) | [English](README.md) | [Claude Code Architecture Deep Dive (7 articles)](article/)
-
-**512,000 lines of TypeScript → ~1,400 lines of Python.**
-
-I spent two days reverse-engineering the leaked Claude Code source — all half a million lines. Then I stripped it down to the load-bearing walls and rebuilt them in Python. The result: **every key architectural pattern from Claude Code, in a codebase you can read in one sitting.**
-
-CoreCoder is not another AI coding tool. It's a **blueprint** — the [nanoGPT](https://github.com/karpathy/nanoGPT) of coding agents. Read it, fork it, build your own.
+<p align="center">
+  <strong>让 AI 帮你管理邮箱 — 收发、智能回复、摘要、分类、待办提取，一站搞定</strong>
+</p>
 
 ---
 
-```
-$ corecoder -m kimi-k2.5
+## ✨ 功能特性
 
-You > read main.py and fix the broken import
+- **📧 邮件收发** — 读取收件箱、发送邮件、智能回复，支持 HTML 邮件
+- **🔍 邮件搜索** — 按关键词、发件人、日期等多维度搜索邮件
+- **📋 智能摘要** — 自动总结邮件内容，快速了解要点
+- **🗂️ 文件夹浏览** — 列出邮箱文件夹，自由切换查看
+- **📎 附件管理** — 下载/阅读附件，支持 PDF、Word 等文档智能解析
+- **✅ 待办提取** — 从邮件中自动识别待办事项，支持定时扫描与提醒
+- **🧠 上下文压缩** — 三层渐进式压缩策略，长对话不溢出
+- **🔄 会话管理** — 保存/恢复对话，中断后可继续
+- **📖 犯错日志** — 自动记录错误经验，越用越聪明
+- **🔌 多模型支持** — 兼容任何 OpenAI API 格式的 LLM（OpenAI、DeepSeek、Qwen、Ollama 等）
 
-  > read_file(file_path='main.py')
-  > edit_file(file_path='main.py', ...)
+## 📷 效果展示
 
---- a/main.py
-+++ b/main.py
-@@ -1 +1 @@
--from utils import halper
-+from utils import helper
+### 启动欢迎
 
-Fixed: halper → helper.
-```
+启动 MailMind 后，AI 助手会热情地问候你，并简要介绍自己的能力。
 
-## What You Get
+<p align="center">
+  <img src="assets/screenshot-01-startup.png" alt="MailMind 启动界面" width="700">
+</p>
 
-Claude Code's 512K lines distilled into ~1,400 lines across 7 patterns that actually matter:
+### 收件箱浏览
 
-| Pattern | Claude Code | CoreCoder |
-|---|---|---|
-| Search-and-replace editing (unique match + diff) | FileEditTool | `tools/edit.py` — 70 lines |
-| Parallel tool execution | StreamingToolExecutor (530 lines) | `agent.py` — ThreadPool |
-| 3-layer context compression | HISTORY_SNIP → Microcompact → CONTEXT_COLLAPSE | `context.py` — 145 lines |
-| Sub-agent with isolated context | AgentTool (1,397 lines) | `tools/agent.py` — 50 lines |
-| Dangerous command blocking | BashTool (1,143 lines) | `tools/bash.py` — 95 lines |
-| Session persistence | QueryEngine (1,295 lines) | `session.py` — 65 lines |
-| Dynamic system prompt | prompts.ts (914 lines) | `prompt.py` — 35 lines |
+输入自然语言即可查看邮件列表，AI 会自动调用邮箱工具并以清晰的表格格式展示结果。
 
-Every pattern is a real, runnable implementation — not a diagram or a blog post.
+<p align="center">
+  <img src="assets/screenshot-02-inbox.png" alt="收件箱浏览" width="700">
+</p>
 
-## Install
+### 查看邮件详情
 
-```bash
-pip install corecoder
-```
+指定邮件编号或关键词，AI 会完整展示邮件内容，包括发件人、时间、正文等关键信息。
 
-Pick your model — any OpenAI-compatible API works. You can `export` env vars or drop a `.env` file in your project root:
+<p align="center">
+  <img src="assets/screenshot-03-email-detail.png" alt="邮件详情查看" width="700">
+</p>
 
-```bash
-# Kimi K2.5
-export OPENAI_API_KEY=your-key OPENAI_BASE_URL=https://api.moonshot.ai/v1
-corecoder -m kimi-k2.5
+### 智能摘要
 
-# Claude Opus 4.6 (via OpenRouter)
-export OPENAI_API_KEY=your-key OPENAI_BASE_URL=https://openrouter.ai/api/v1
-corecoder -m anthropic/claude-opus-4-6
+面对长邮件时，让 AI 自动提炼要点，几秒钟就能掌握核心内容。
 
-# OpenAI GPT-5
-export OPENAI_API_KEY=sk-...
-corecoder -m gpt-5
+<p align="center">
+  <img src="assets/screenshot-04-summary.png" alt="智能摘要" width="700">
+</p>
 
-# DeepSeek V3
-export OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://api.deepseek.com
-corecoder -m deepseek-chat
+### 智能回复
 
-# Qwen 3.5
-export OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-corecoder -m qwen-max
+AI 根据邮件内容草拟回复，并在发送前向你展示预览，确认后才真正发出。
 
-# Ollama (local)
-export OPENAI_API_KEY=ollama OPENAI_BASE_URL=http://localhost:11434/v1
-corecoder -m qwen3:32b
+<p align="center">
+  <img src="assets/screenshot-05-reply-confirm.png" alt="智能回复与发送确认" width="700">
+</p>
 
-# One-shot mode
-corecoder -p "add error handling to parse_config()"
-```
+### 待办事项提取
 
-### Non-OpenAI providers (Bedrock, Vertex, Cohere, …)
+支持自然语言或 `/todo scan` 指令触发，AI 自动扫描收件箱并从邮件中识别待办任务，整理成清晰的任务清单。
 
-For providers without an OpenAI-compatible endpoint, install the optional LiteLLM extra:
+<p align="center">
+  <img src="assets/screenshot-06-todo.png" alt="待办事项提取" width="700">
+</p>
+
+## 🚀 快速开始
+
+### 安装
 
 ```bash
-pip install 'corecoder[litellm]'
+# 使用 uv（推荐）
+uv sync
 
-export CORECODER_PROVIDER=litellm
-export CORECODER_MODEL=anthropic/claude-3-haiku   # any LiteLLM model string
-export ANTHROPIC_API_KEY=sk-ant-...
-corecoder
+# 或使用 pip
+pip install -e .
 ```
 
-LiteLLM routes through to 100+ providers (Bedrock, Vertex AI, Cohere, Groq, Replicate, Anyscale, etc.) using one model-string convention. The default `openai` backend is unchanged.
+### 配置环境变量
 
-## Architecture
+**方式一：使用 .env 文件（推荐）**
 
-The whole thing fits in your head:
+```bash
+# 复制配置模板
+cp .env.example .env
 
-```
-corecoder/
-├── cli.py            REPL + commands               218 lines
-├── agent.py          Agent loop + parallel tools    122 lines
-├── llm.py            Streaming client + retry       156 lines
-├── context.py        3-layer compression            196 lines
-├── session.py        Save/resume                     68 lines
-├── prompt.py         System prompt                   33 lines
-├── config.py         Env config                      55 lines
-└── tools/
-    ├── bash.py       Shell + safety + cd tracking   115 lines
-    ├── edit.py       Search-replace + diff            85 lines
-    ├── read.py       File reading                     53 lines
-    ├── write.py      File writing                     36 lines
-    ├── glob_tool.py  File search                      47 lines
-    ├── grep.py       Content search                   78 lines
-    └── agent.py      Sub-agent spawning               58 lines
+# 编辑 .env 文件，填入你的 API Key 和邮箱配置
+# 注意：.env 文件已被加入 .gitignore，不会被提交到 Git
 ```
 
-## Use as a Library
+**方式二：导出环境变量**
 
-```python
-from corecoder import Agent, LLM
+```bash
+# === LLM 配置（必填） ===
+export OPENAI_API_KEY=sk-...          # OpenAI / DeepSeek / 其他兼容 API
 
-llm = LLM(model="kimi-k2.5", api_key="your-key", base_url="https://api.moonshot.ai/v1")
-agent = Agent(llm=llm)
-response = agent.chat("find all TODO comments in this project and list them")
+# === 邮箱配置（必填） ===
+export EMAIL_ACCOUNT=your@qq.com      # QQ 邮箱账号
+export EMAIL_AUTH_CODE=xxxxxxxxxxxx   # QQ 邮箱授权码（非密码）
+
+# === 可选配置 ===
+export OPENAI_BASE_URL=https://api.deepseek.com  # 自定义 API 地址
+export MAILMIND_MODEL=deepseek-chat               # 模型名称（默认 gpt-4o）
+export MAILMIND_MAX_TOKENS=4096                    # 最大输出 token
+export MAILMIND_TEMPERATURE=0                      # 温度参数
 ```
 
-## Add Your Own Tools (~20 lines)
+**配置项说明**
 
-```python
-from corecoder.tools.base import Tool
+| 变量 | 必填 | 说明 |
+|------|------|------|
+| `OPENAI_API_KEY` | ✅ | OpenAI 兼容 API 密钥 |
+| `OPENAI_BASE_URL` | ❌ | API 基础地址（默认 `https://api.openai.com/v1`） |
+| `MAILMIND_MODEL` | ❌ | 模型名称（默认 `gpt-4o`） |
+| `EMAIL_ACCOUNT` | ✅ | QQ 邮箱账号 |
+| `EMAIL_AUTH_CODE` | ✅ | QQ 邮箱授权码（非登录密码） |
 
-class HttpTool(Tool):
-    name = "http"
-    description = "Fetch a URL."
-    parameters = {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
+> **QQ 邮箱授权码获取**：登录 QQ 邮箱 → 设置 → 账户 → POP3/IMAP/SMTP 服务 → 开启并生成授权码
 
-    def execute(self, url: str) -> str:
-        import urllib.request
-        return urllib.request.urlopen(url).read().decode()[:5000]
+### 启动
+
+```bash
+# 交互模式
+mailmind
+
+# 单次提问模式
+mailmind -p "帮我查看最近的邮件"
+
+# 指定模型
+mailmind -m deepseek-chat
+
+# 恢复上次会话
+mailmind -r <session-id>
 ```
 
-## Commands
+## 🛠️ 工具列表
+
+MailMind 内置以下工具，AI 会根据你的指令自动调用：
+
+| 工具 | 说明 |
+|------|------|
+| `read_inbox` | 读取收件箱邮件 |
+| `send_email` | 发送邮件 |
+| `reply_email` | 回复邮件 |
+| `search_email` | 搜索邮件 |
+| `list_folders` | 列出邮箱文件夹 |
+| `download_attachment` | 下载附件 |
+| `read_attachment` | 读取附件内容 |
+| `analyze_attachment` | 智能分析附件（PDF/Word 等） |
+| `todo` | 待办事项管理（添加/完成/扫描） |
+| `read_file` | 读取本地文件 |
+| `write_file` | 写入文件 |
+| `edit_file` | 编辑文件 |
+| `glob` | 文件搜索 |
+| `grep` | 内容搜索 |
+| `bash` | 执行 Shell 命令 |
+
+## ⌨️ 内置命令
+
+在交互模式中，输入以下斜杠命令：
+
+| 命令 | 说明 |
+|------|------|
+| `/help` | 显示帮助 |
+| `/reset` | 清空对话历史 |
+| `/model` | 查看/切换当前模型 |
+| `/tokens` | 显示 token 用量与费用估算 |
+| `/compact` | 手动压缩上下文 |
+| `/diff` | 显示本次会话修改的文件 |
+| `/save` | 保存当前会话 |
+| `/sessions` | 列出已保存的会话 |
+| `/todo` | 查看待办任务 |
+| `/todo scan` | 扫描邮件提取新待办 |
+| `/lessons` | 查看犯错日志 |
+| `/learn <规则>` | 添加新规则到犯错日志 |
+| `quit` | 退出 |
+
+> **输入技巧**：`Enter` 发送消息，`Esc + Enter` 插入换行
+
+## 🏗️ 架构设计
+
+### 三层渐进式提示架构
 
 ```
-/model           Show current model
-/model <name>    Switch model mid-conversation
-/compact         Compress context (like Claude Code's /compact)
-/tokens          Token usage + cost estimate
-/diff            Show files modified this session
-/save            Save session to disk
-/sessions        List saved sessions
-/reset           Clear history
-quit             Exit
+Layer 0: 核心身份（始终加载）
+  └── 角色定义、环境信息、工具列表、安全红线、通用准则
+
+Layer 1: 领域规则（按需注入）
+  └── 当首次调用某领域工具时，自动注入对应规则
+      ├── email_rules — 邮件操作规范
+      ├── file_rules  — 文件操作规范
+      └── todo_rules  — 待办管理规范
+
+Layer 2: 犯错日志（运行时积累）
+  └── 基于历史错误自动总结的规则，越用越准
 ```
 
-Saved session IDs are sanitized before they become filenames, so resume data stays inside `~/.corecoder/sessions`.
+### 三层上下文压缩
 
-## How It Compares
+```
+50% 容量 → Layer 1: 截断旧的工具输出（保留首尾行）
+70% 容量 → Layer 2: LLM 摘要旧对话（保留最近 8 轮）
+90% 容量 → Layer 3: 紧急压缩（仅保留摘要 + 最近 4 条）
+```
 
-|  | Claude Code | Claw-Code | Aider | CoreCoder |
-|---|---|---|---|---|
-| Code | 512K lines (closed) | 100K+ lines | 50K+ lines | **~1,400 lines** |
-| Models | Anthropic only | Multi | Multi | **Any OpenAI-compatible** |
-| Readable? | No | Hard | Medium | **One afternoon** |
-| Purpose | Use it | Use it | Use it | **Understand it, build yours** |
+### 核心循环
 
-## The Deep Dive
+```
+用户消息 → LLM（含工具定义）→ 有工具调用？
+  ├── 是 → 执行工具（支持并行）→ 回到 LLM
+  └── 否 → 返回文本回复给用户
+```
 
-I wrote [7 articles](article/) breaking down Claude Code's architecture — the agent loop, tool system, context compression, streaming executor, multi-agent, and 44 hidden feature flags. If you want to understand *why* CoreCoder is designed this way, start there.
+## 📁 项目结构
 
-## FAQ
+```
+mailmind/
+├── __init__.py          # 包入口
+├── __main__.py          # python -m mailmind 入口
+├── agent.py             # 核心 Agent 循环
+├── cli.py               # 交互式 REPL 界面
+├── config.py            # 配置管理（环境变量 + 密钥环）
+├── llm.py               # LLM 接口（OpenAI / LiteLLM）
+├── prompt.py            # 系统提示词（三层架构）
+├── context.py           # 上下文压缩管理
+├── session.py           # 会话保存/恢复
+├── lessons.py           # 犯错日志管理
+├── email_display.py     # 邮件展示格式化
+├── knowledge/           # 领域规则
+│   ├── email_rules.py
+│   ├── file_rules.py
+│   └── todo_rules.py
+├── tools/               # 工具实现
+│   ├── read_inbox.py
+│   ├── send_email.py
+│   ├── reply_email.py
+│   ├── search_email.py
+│   ├── list_folders.py
+│   ├── download_attachment.py
+│   ├── read_attachment.py
+│   ├── analyze_attachment.py
+│   ├── todo.py
+│   ├── email_connection.py
+│   ├── email_connection_pool.py
+│   └── ...
+└── todo/                # 待办存储
+    └── store.py
+```
 
-**Does CoreCoder support Skills / Subagents / MCP?**
+## 🔌 支持的 LLM 提供商
 
-No, and that's intentional. CoreCoder is the minimal runnable core — agent loop, tools, streaming, compaction. Skills, Subagents, MCP, hooks, and plugins are upper-layer features that Claude Code layers on top; if CoreCoder had them too it would stop being a teaching artifact. The architecture articles above cover how those systems work in Claude Code, so you can add them yourself if you need to.
+| 提供商 | 配置方式 |
+|--------|----------|
+| **OpenAI** | `export OPENAI_API_KEY=sk-...` |
+| **DeepSeek** | `export OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://api.deepseek.com` |
+| **Qwen（通义千问）** | `export OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| **Ollama（本地）** | `export OPENAI_API_KEY=ollama OPENAI_BASE_URL=http://localhost:11434/v1 MAILMIND_MODEL=qwen2.5` |
+| **其他 OpenAI 兼容** | 设置 `OPENAI_BASE_URL` 即可 |
+| **100+ 提供商（LiteLLM）** | `pip install mailmind[litellm]` + `export MAILMIND_PROVIDER=litellm` |
 
-If you want Skills specifically, the recipe is small: scan `~/.claude/skills/*.md` at startup, list their titles in the system prompt, and let the agent ask for a skill by name before you inline that file's body into the conversation.
+## 🔒 安全设计
 
-## Related Projects
+- **发送前确认** — 任何邮件发送前必须向用户展示预览并获得确认
+- **绝不自动发送** — 未获确认不会调用 send_email / reply_email
+- **附件安全** — 下载附件前自动分析风险并展示预览
+- **密钥环集成** — 邮箱授权码优先从系统密钥环读取，避免明文存储
 
-- **[CodeJoust](https://github.com/he-yufeng/CodeJoust)** — a CLI arena that races Claude Code, aider, Codex, and Gemini (Cursor + OpenHands next) on the same bug in isolated git worktrees, scores by tests+cost+diff+time, hands you the winning patch. If you ever wondered *which* AI coding CLI is actually better for your task, CodeJoust answers it empirically.
-- **[AnyCoder](https://github.com/he-yufeng/AnyCoder)** — a practical terminal AI coding agent built on the same architecture as CoreCoder but with litellm, session persistence, and 100+ model support. Use this one if you want a tool; use CoreCoder if you want to read source.
-- **[LiteBench](https://github.com/he-yufeng/LiteBench)** — one-command LLM / agent benchmark. Ships 7 built-in tasks (HumanEval/GSM8K/MMLU/...) and YAML-defined custom tasks, with a single-file HTML dashboard.
-- **[RepoWiki](https://github.com/he-yufeng/RepoWiki)** — open-source DeepWiki alternative. `pip install repowiki`, one command to turn any local or GitHub repo into a wiki with dependency graph, architecture diagram, and LLM-generated module pages.
+## 🧪 测试
 
-## License
+```bash
+pytest tests/
+```
 
-MIT. Fork it, learn from it, ship something better. A mention of this project is appreciated.
+## 📜 许可证
 
----
+[MIT License](LICENSE)
 
-Built by **[Yufeng He](https://github.com/he-yufeng)** · Agentic AI Researcher @ Moonshot AI (Kimi)
+## 🙏 致谢
 
-[Claude Code Source Analysis — 170K+ reads, 6000 bookmarks on Zhihu](https://zhuanlan.zhihu.com/p/1898797658343862272)
+本项目基于 [CoreCoder](https://github.com/he-yufeng/CoreCoder) 架构改造而来，感谢原作者的优秀工作。

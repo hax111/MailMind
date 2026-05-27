@@ -15,3 +15,7 @@ venv/
 .DS_Store
 dist/
 .pytest_cache/
+
+# IDE
+.idea/
+.vscode/

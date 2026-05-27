@@ -12,7 +12,7 @@ from email.mime.multipart import MIMEMultipart
 
 # 添加项目根目录到 sys.path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from corecoder.config import Config
+from mailmind.config import Config
 
 HTML_BODY = """
 <html>
@@ -58,7 +58,7 @@ console.log("test");
 </table>
 
 <h2>四、链接（验证 URL 保留）</h2>
-<p>项目主页：<a href="https://github.com/example/corecoder">CoreCoder GitHub</a></p>
+<p>项目主页：<a href="https://github.com/hu-anxing/MailMind">MailMind GitHub</a></p>
 <p>文档地址：<a href="https://docs.example.com">在线文档</a></p>
 
 <h2>五、引用块</h2>
