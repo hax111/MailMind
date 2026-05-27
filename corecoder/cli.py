@@ -269,6 +269,21 @@ def _repl(agent: Agent, config: Config, todo_scheduler=None):
         if user_input == "/todo" or user_input.startswith("/todo "):
             _handle_todo_command(console, agent, user_input)
             continue
+        if user_input == "/lessons":
+            _show_lessons(console)
+            continue
+        if user_input.startswith("/learn "):
+            rule = user_input[7:].strip()
+            if rule:
+                from .lessons import add_lesson, load_lessons
+                add_lesson(rule, source="user_report")
+                # Reload lessons into agent's system prompt
+                agent._lessons = load_lessons()
+                agent._system = agent._build_system_prompt()
+                console.print(f"[green]已记录新规则：{rule}[/green]")
+            else:
+                console.print("[yellow]用法：/learn <规则内容>[/yellow]")
+            continue
 
         # call the agent — Live + Markdown rendering for LLM output
         streamed: list[str] = []
@@ -350,6 +365,8 @@ def _show_help():
         "  /sessions      List saved sessions\n"
         "  /todo          Show todo task list\n"
         "  /todo scan     Scan emails for new tasks\n"
+        "  /lessons       Show learned lessons log\n"
+        "  /learn <rule>  Add a new lesson rule\n"
         "  quit           Exit CoreCoder\n"
         "\n"
         "[bold]Input:[/bold]\n"
@@ -363,6 +380,20 @@ def _show_help():
 def _brief(kwargs: dict, maxlen: int = 80) -> str:
     s = ", ".join(f"{k}={repr(v)[:40]}" for k, v in kwargs.items())
     return s[:maxlen] + ("..." if len(s) > maxlen else "")
+
+
+def _show_lessons(console: Console):
+    """Display all learned lessons."""
+    from .lessons import list_lessons
+    lessons = list_lessons()
+    if not lessons:
+        console.print("[dim]暂无犯错日志。使用 /learn <规则> 添加。[/dim]")
+        return
+    console.print("[bold]犯错日志：[/bold]")
+    source_map = {"manual": "手动", "auto_detect": "自动", "user_report": "用户上报"}
+    for item in lessons:
+        source = source_map.get(item.get("source", ""), item.get("source", ""))
+        console.print(f"  [{source}] {item['rule']}")
 
 
 def _show_todo_summary(console: Console):

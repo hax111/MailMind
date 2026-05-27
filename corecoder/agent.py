@@ -7,6 +7,10 @@ This is the heart of CoreCoder.  The pattern is simple:
 
 It keeps looping until the LLM responds with plain text (no tool calls),
 which means it's done working and ready to report back.
+
+Domain rules are injected dynamically (Layer 1 of the three-layer prompt
+architecture): when a tool from a given domain is first called, that domain's
+rules are appended to the system prompt for the remainder of the conversation.
 """
 
 import concurrent.futures
@@ -16,11 +20,30 @@ from .tools.base import Tool
 from .tools.agent import AgentTool
 from .tools.analyze_attachment import AnalyzeAttachmentTool
 from .tools.todo import TodoTool
-from .prompt import system_prompt
+from .prompt import core_prompt
 from .context import ContextManager
+from .lessons import load_lessons
 
 
 class Agent:
+    # Domain -> tool name mapping
+    _DOMAIN_TOOLS: dict[str, set[str]] = {
+        "email": {
+            "read_inbox", "send_email", "reply_email", "search_email",
+            "download_attachment", "read_attachment", "analyze_attachment",
+            "list_folders",
+        },
+        "file": {"read_file", "write_file", "edit_file"},
+        "todo": {"todo"},
+    }
+
+    # Domain -> lazy rule loader (avoids circular imports at module level)
+    _DOMAIN_RULE_LOADERS: dict[str, dict] = {
+        "email": {"module": "corecoder.knowledge.email_rules", "attr": "EMAIL_RULES"},
+        "file":  {"module": "corecoder.knowledge.file_rules",  "attr": "FILE_RULES"},
+        "todo":  {"module": "corecoder.knowledge.todo_rules",  "attr": "TODO_RULES"},
+    }
+
     def __init__(
         self,
         llm: LLM,
@@ -34,12 +57,44 @@ class Agent:
         self.messages: list[dict] = []
         self.context = ContextManager(max_tokens=max_context_tokens)
         self.max_rounds = max_rounds
-        self._system = system_prompt_override or system_prompt(self.tools)
+
+        # Dynamic domain rule injection state
+        self._injected_domains: set[str] = set()
+        self._domain_rules: list[str] = []
+        self._lessons: list[str] = load_lessons()
+
+        # Build initial system prompt (core only)
+        if system_prompt_override:
+            self._system = system_prompt_override
+        else:
+            self._system = self._build_system_prompt()
 
         # wire up sub-agent capability
         for t in self.tools:
             if isinstance(t, (AgentTool, AnalyzeAttachmentTool, TodoTool)):
                 t._parent_agent = self
+
+    def _build_system_prompt(self) -> str:
+        """Dynamically assemble the system prompt: core + injected domain rules."""
+        base = core_prompt(self.tools, self._lessons)
+        if self._domain_rules:
+            rules = "\n".join(self._domain_rules)
+            return f"{base}\n# 领域规则\n{rules}\n"
+        return base
+
+    def _maybe_inject_domain(self, tool_name: str) -> None:
+        """Check if a tool belongs to an uninjected domain, and inject that domain's rules."""
+        for domain, tool_names in self._DOMAIN_TOOLS.items():
+            if domain not in self._injected_domains and tool_name in tool_names:
+                self._injected_domains.add(domain)
+                # Lazy-load the domain rules
+                loader = self._DOMAIN_RULE_LOADERS[domain]
+                import importlib
+                mod = importlib.import_module(loader["module"])
+                rules = getattr(mod, loader["attr"])
+                self._domain_rules.append(rules)
+                # Rebuild system prompt with the new domain rules
+                self._system = self._build_system_prompt()
 
     def _full_messages(self) -> list[dict]:
         return [{"role": "system", "content": self._system}] + self.messages
@@ -100,7 +155,12 @@ class Agent:
         return "(reached maximum tool-call rounds)"
 
     def _exec_tool(self, tc) -> str:
-        """Execute a single tool call, returning the result string."""
+        """Execute a single tool call, returning the result string.
+
+        Before execution, checks whether the tool belongs to a domain whose
+        rules haven't been injected yet, and injects them if needed.
+        """
+        self._maybe_inject_domain(tc.name)
         tool = get_tool(tc.name)
         if tool is None:
             result = f"Error: unknown tool '{tc.name}'"
